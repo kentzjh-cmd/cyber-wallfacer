@@ -20,10 +20,9 @@ from wallfacer.agentcore import (
     resolve_role_client,
 )
 from wallfacer.agentcore import code_tools as code_tool_helpers
-from wallfacer.agentcore.exploration_fsm import CODE_AUDIT_FSM_CONFIG, ExplorationFSM
+from wallfacer.agentcore.exploration_fsm import ExplorationFSM
 from wallfacer.agentcore.scratchpad import AgentScratchpad
 from wallfacer.deduction.code_audit_helpers import (
-    _CODE_AUDIT_SYSTEM_PROMPT,
     AUDIT_TARGET_KINDS,
     _build_audit_targets,
     _build_endpoint_context,
@@ -35,10 +34,22 @@ from wallfacer.deduction.code_audit_helpers import (
     _is_non_audit_source_path,
     _normalize_target,
     _partition_audit_batches,
+    compute_batch_budget,
+    compute_batch_fsm_config,
     resolve_workspace_code_roots,
+)
+from wallfacer.deduction.code_audit_prompts import (
+    build_code_audit_user_prompt,
+    compose_code_audit_system_prompt,
 )
 from wallfacer.deduction.finding_critic import FindingCritic
 from wallfacer.deduction.policies import is_blocking_edr_policy
+from wallfacer.deduction.topology_warmup import (
+    RouteParamSpec,
+    assign_mandatory_review_batches,
+    build_topology_warmup,
+    is_mandatory_item_satisfied,
+)
 from wallfacer.graph import GraphStore
 from wallfacer.graph.attributes import is_active_sink, is_stale_snapshot, is_suppressed
 from wallfacer.graph.exploration import ExplorationGraph
@@ -59,7 +70,7 @@ from wallfacer.models import (
     SecurityNode,
 )
 from wallfacer.paths import asset_fingerprint
-from wallfacer.playbooks import render_playbook_guidance, select_code_audit_playbooks
+from wallfacer.playbooks import select_code_audit_playbooks
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +92,7 @@ class CodeAuditReport:
     llm_skipped: bool = False
     skip_reason: str = ""
     skipped_batches: tuple[str, ...] = ()
+    route_params: tuple[RouteParamSpec, ...] = ()
 
 
 DEFAULT_CODE_AUDIT_BUDGET = AgentBudget(
@@ -253,6 +265,10 @@ class CodeAuditAgent:
             target_counts["config_handoff"] = handoff_count
         audited_targets = tuple(str(item["target_id"]) for item in targets)
 
+        audit_roots = normalize_roots(self.workspace_root, self.allowed_roots)
+        topology_warmup = build_topology_warmup(audit_roots, store, project_id)
+        topology_hint = topology_warmup.to_hint_dict()
+        route_params = topology_warmup.route_params
         if self.llm_client is None:
             llm_skipped = True
             skip_reason = "no llm client configured"
@@ -265,7 +281,6 @@ class CodeAuditAgent:
             session = CodeAuditSessionState()
             scratchpad = AgentScratchpad()
             work_ledger = SharedWorkLedger()
-            audit_roots = normalize_roots(self.workspace_root, self.allowed_roots)
             workspace_map = build_workspace_map(audit_roots, max_depth=2, max_entries=40)
             recon_context_summary = _build_recon_context_summary(store, project_id)
             tools = build_code_audit_tools(
@@ -290,6 +305,9 @@ class CodeAuditAgent:
                 group_by_resource=self.group_by_resource,
                 concurrency=concurrency,
             )
+            mandatory_by_batch = assign_mandatory_review_batches(
+                topology_warmup.mandatory_review_queue, batches
+            )
 
             def _run_audit_batch(
                 batch_idx: int,
@@ -297,6 +315,7 @@ class CodeAuditAgent:
                 *,
                 batch_tools: list[Any],
                 batch_fp: str,
+                batch_session: CodeAuditSessionState | None = None,
                 batch_scratchpad: AgentScratchpad | None = None,
             ) -> tuple[str, AgentRunResult | None, str | None]:
                 batch_key = (
@@ -304,16 +323,37 @@ class CodeAuditAgent:
                     if len(batches) == 1
                     else f"{project_id}:code-audit:batch-{batch_idx}"
                 )
-                batch_sink_ids = tuple(str(it["node_id"]) for it in batch_targets if it.get("kind") == "sink" and it.get("node_id"))
+                batch_sink_ids = tuple(
+                    str(it["node_id"])
+                    for it in batch_targets
+                    if it.get("kind") == "sink" and it.get("node_id")
+                )
+                batch_mandatory = mandatory_by_batch.get(batch_idx, [])
+                active_session = batch_session if batch_session is not None else session
+                batch_fsm_cfg = compute_batch_fsm_config(batch_targets)
+                batch_budget = compute_batch_budget(self.budget, batch_targets)
                 fsm = (
                     ExplorationFSM(
                         batch_scratchpad,
-                        config=CODE_AUDIT_FSM_CONFIG,
-                        has_pending_review_queue=lambda: any(
-                            (n := store.get_node(sid, project_id=project_id)) is not None
-                            and n.review_status == ReviewStatus.UNREVIEWED
-                            and not is_suppressed(n)
-                            for sid in batch_sink_ids
+                        config=batch_fsm_cfg,
+                        has_pending_review_queue=lambda: (
+                            any(
+                                (n := store.get_node(sid, project_id=project_id)) is not None
+                                and n.review_status == ReviewStatus.UNREVIEWED
+                                and not is_suppressed(n)
+                                for sid in batch_sink_ids
+                            )
+                            or any(
+                                not is_mandatory_item_satisfied(
+                                    mq,
+                                    roots=audit_roots,
+                                    session=active_session,
+                                    scratchpad=batch_scratchpad,
+                                    store=store,
+                                    project_id=project_id,
+                                )
+                                for mq in batch_mandatory
+                            )
                         ),
                     )
                     if batch_scratchpad
@@ -323,7 +363,7 @@ class CodeAuditAgent:
                     llm_client=self.llm_client,  # type: ignore[arg-type]
                     tools=batch_tools,
                     redactor=redactor,
-                    budget=self.budget,
+                    budget=batch_budget,
                     max_consecutive_tool_errors=8,
                     scratchpad=batch_scratchpad,
                     exploration_fsm=fsm,
@@ -332,9 +372,7 @@ class CodeAuditAgent:
                     batch_targets, existing_sinks_summary
                 )
                 batch_target_files = [
-                    str(item.get("file"))
-                    for item in batch_targets
-                    if item.get("file")
+                    str(item.get("file")) for item in batch_targets if item.get("file")
                 ]
                 batch_handoff_ids = {
                     str(item.get("target_id"))
@@ -367,60 +405,30 @@ class CodeAuditAgent:
                     for p_idx, p_targets in enumerate(batches, start=1)
                     if p_idx != batch_idx
                 ]
-                context_payload: dict[str, Any] = {
-                    "project_id": project_id,
-                    "batch_index": batch_idx,
-                    "total_batches": len(batches),
-                    "target_files": batch_target_files,
-                    "workspace_map": workspace_map,
-                    "omitted_other_targets_count": max(
+                user_prompt = build_code_audit_user_prompt(
+                    project_id=project_id,
+                    workspace_map=workspace_map,
+                    recon_context_summary=recon_context_summary,
+                    inherited_hints=inherited_hints,
+                    batch_index=batch_idx,
+                    total_batches=len(batches),
+                    batch_target_files=batch_target_files,
+                    omitted_other_targets_count=max(
                         0, len(normalized_targets) - len(batch_target_files)
                     ),
-                    "audit_targets": batch_targets,
-                    "prioritized_endpoints": [
-                        item for item in batch_targets if item["kind"] == "endpoint"
-                    ],
-                    "existing_sinks": scoped_sinks,
-                    "omitted_existing_sinks_count": omitted_sinks,
-                    "config_recon_audit_requests": batch_config_requests,
-                    "inherited_hints": inherited_hints,
-                }
-                if recon_context_summary:
-                    context_payload["recon_context_summary"] = recon_context_summary
-                if peer_scopes:
-                    context_payload["peer_batch_scopes"] = peer_scopes
-                handoff_note = (
-                    "Prioritize config_handoff targets and config_recon_audit_requests delegated "
-                    "by ConfigReconAgent: locate the backing application source handlers for those "
-                    "exposed routes or weak runtime settings, inspect them with read_code_context, "
-                    "and record every verified vulnerability immediately via record_code_finding. "
-                    if batch_config_requests
-                    else ""
-                )
-                scope_note = (
-                    "Stay strictly scoped to audit_targets in this batch; do not re-audit targets "
-                    "listed under peer_batch_scopes (assigned to sibling parallel workers), and "
-                    "only inspect helper definitions directly called from your targets. "
-                    if len(batches) > 1
-                    else "Plan your own audit order across audit_targets and follow cross-file "
-                    "helper calls as needed. Record each confirmed finding immediately via "
-                    "record_code_finding as evidence solidifies. "
-                )
-                user_prompt = (
-                    "Audit this prioritized batch of targets in the project workspace. "
-                    + handoff_note
-                    + scope_note
-                    + "Read the exact lines you cite with read_code_context before any write-back, "
-                    "and pass evidence_refs covering them. Record confirmed sinks with optional "
-                    "call_chain/exploit_hypothesis via record_code_finding, adjudicate existing "
-                    "static candidates via review_ast_finding, and report anything you cannot "
-                    "verify from source you actually read:\n"
-                    + json.dumps(redactor.redact_mapping(context_payload), ensure_ascii=False)
+                    batch_targets=batch_targets,
+                    scoped_sinks=scoped_sinks,
+                    omitted_sinks_count=omitted_sinks,
+                    batch_config_requests=batch_config_requests,
+                    peer_scopes=peer_scopes,
+                    redactor=redactor,
+                    topology_hint=topology_hint,
+                    mandatory_review_queue=[mq.to_dict() for mq in batch_mandatory],
                 )
                 playbooks = select_code_audit_playbooks(
                     batch_targets, use_playbooks=self.use_playbooks
                 )
-                system_prompt = _CODE_AUDIT_SYSTEM_PROMPT + render_playbook_guidance(playbooks)
+                system_prompt = compose_code_audit_system_prompt(batch_targets, playbooks)
 
                 def _emit_step(payload: dict[str, Any], bk: str = batch_key) -> None:
                     if on_progress is not None:
@@ -489,27 +497,16 @@ class CodeAuditAgent:
                     item: tuple[int, list[dict[str, Any]], str, str],
                 ) -> tuple[str, AgentRunResult | None, str | None]:
                     b_idx, b_targets, b_key, b_fp = item
-                    b_session = CodeAuditSessionState()
-                    b_scratchpad = AgentScratchpad()
+                    b_session, b_scratchpad = CodeAuditSessionState(), AgentScratchpad()
                     b_tools = build_code_audit_tools(
-                        store=store,
-                        project_id=project_id,
-                        workspace_root=self.workspace_root,
-                        redactor=redactor,
-                        allowed_roots=self.allowed_roots,
-                        session=b_session,
-                        exploration=exploration,
-                        http_session=self.http_session,
-                        work_ledger=work_ledger,
-                        worker_id=b_key,
-                        scratchpad=b_scratchpad,
+                        store=store, project_id=project_id, workspace_root=self.workspace_root,
+                        redactor=redactor, allowed_roots=self.allowed_roots, session=b_session,
+                        exploration=exploration, http_session=self.http_session,
+                        work_ledger=work_ledger, worker_id=b_key, scratchpad=b_scratchpad,
                     )
                     return _run_audit_batch(
-                        b_idx,
-                        b_targets,
-                        batch_tools=b_tools,
-                        batch_fp=b_fp,
-                        batch_scratchpad=b_scratchpad,
+                        b_idx, b_targets, batch_tools=b_tools, batch_fp=b_fp,
+                        batch_session=b_session, batch_scratchpad=b_scratchpad,
                     )
 
                 workers = min(len(indexed_audit_batches), concurrency)
@@ -567,21 +564,13 @@ class CodeAuditAgent:
                     linked_call_edges += 1
 
         return CodeAuditReport(
-            project_id=project_id,
-            audited_endpoints=audited_endpoints,
-            discovered_sink_ids=discovered_sink_ids,
-            total_sink_count=len(after_sink_ids),
-            linked_call_edges=linked_call_edges,
-            agent_runs=agent_runs,
-            batch_errors=batch_errors,
-            active_sink_count=active_sink_count,
-            suppressed_sink_count=suppressed_sink_count,
-            stale_sink_count=stale_sink_count,
-            audited_targets=audited_targets,
-            target_counts=target_counts,
-            llm_skipped=llm_skipped,
-            skip_reason=skip_reason,
-            skipped_batches=tuple(skipped_batches),
+            project_id=project_id, audited_endpoints=audited_endpoints,
+            discovered_sink_ids=discovered_sink_ids, total_sink_count=len(after_sink_ids),
+            linked_call_edges=linked_call_edges, agent_runs=agent_runs, batch_errors=batch_errors,
+            active_sink_count=active_sink_count, suppressed_sink_count=suppressed_sink_count,
+            stale_sink_count=stale_sink_count, audited_targets=audited_targets,
+            target_counts=target_counts, llm_skipped=llm_skipped, skip_reason=skip_reason,
+            skipped_batches=tuple(skipped_batches), route_params=route_params,
         )
 
     def _record_batch_exploration(

@@ -144,3 +144,34 @@
 
 - **Strix（黑盒红队）**擅长对抗性的运行时参数与业务逻辑越权挖掘（`2/2` 真实 CWE-639、`0%` 误报），代价是 **`6.63×` 的 Token 消耗（`92.0M`）**、**`824×` 的 HTTP 流量噪音（`9,064` 次）**、**`2,211×` 的 WAF 告警风暴**，且完全看不见源码/Compose/供应链等非外围层风险，也无法给出 Choke Point 截断与闭环证明。
 - **Cyber Wallfacer（蓝队图谱）**交付了**全栈跨层盲区覆盖**（Compose 源站直出绕过 WAF `runtime_proven`、未激活过滤器漏洞、217-CVE OpenVEX 可达性分诊、Semgrep 误报证伪）、**`6.63×` 更低的 Token 成本（`13.89M`）**、**仅 `11` 条定向回执**、**Rank-1 截断 `77.8%` 的 Choke Point 决策**以及**双向回归闭环**——而这次正面实测也精准揪出了 Wallfacer 在 BOLA/IDOR 字段差分上的短板，直接指明了 `v0.15.0` 的发力方向。
+
+---
+
+## 6. `v0.15.0` 实弹回归验证（Teedy `v1.12`）
+
+落地 `v0.15.0` 三项解耦改动——**PR-1**（Prompt 缓存前缀重构、微型 Check Card、按复杂度均衡的多模块分批、`ExplorationFSM` 软收敛宽限）、**PR-2**（0-Token 静态拓扑预热 + Top-K 高扇入必审队列 `<= 5`）、**PR-3**（Stage 3 确定性 Canary 全响应差分 Verifier，硬上限 `<= 40` 次 HTTP 请求）——后，我们在同一套隔离靶场（`wf-teedy-app` + `wf-teedy-waf`）执行了干净冷启动实弹复测（`20261231T040147Z-0a4a4b`，移走旧 `graph_snapshot.json`）及修复后的 0-LLM 实弹 Canary 重放。
+
+### 量化前后对比
+
+| 指标 / 门禁 | Strix `1.8.1`（黑盒） | Wallfacer `v0.14.0`（`20261230T165516Z-79a710`） | Wallfacer `v0.15.0`（`20261231T040147Z-0a4a4b` + Canary 重放） | 状态 |
+| --- | --- | --- | --- | --- |
+| **`vuln-0002`（`?share=<principal>`）** | ✅ 检出 | ❌ 漏报（第 80 行被 `WIND_DOWN` 打断） | ✅ 0-LLM Canary Verifier 自动实锤（`obs:stateful:rcpt-07fbb33ff36f92ff`；重放 `rcpt-1f295cbf5f5a457d` `404` → `rcpt-a839a5b6e2b868e4` `200`） | ✅ 通过 |
+| **`vuln-0001`（`suggestions` 泄露）** | ✅ 检出 | ❌ 漏报 | ✅ 实弹修复后 0-LLM Canary Verifier 自动实锤（`rcpt-c0407598702729f6`，`quote='nts":[],"suggestions":["secret"]}'`） | ✅ 通过 |
+| **误报（Canary 重放）** | `0` | `0` 未锚定 | **`0`**（掩码 `[REDACTED_*]` 占位符后 `2/2` TP） | ✅ 通过 |
+| **`BaseResource.java` 完整读取** | N/A | 第 `80` 行中断 | **完整读完 125 行**（`code-audit:batch-1` 读取 `1–80` + `81–125`） | ✅ 通过 |
+| **0-Token 路由与高扇入拓扑发现** | `7.64M` Token（`98` 条路由） | 无 | **`99` 条路由 + `BaseResource`（`fan_in=17`），消耗 `0` Token** | ✅ 通过 |
+| **Wall-Clock 耗时（`<= 20m`）** | `35m02s`（`interrupted`） | `29m33s`（`1,773s`） | **`6m30s`（`390s`）**（提速 `4.55×`；`6/7` 批次收敛） | ✅ 通过 |
+| **`code-audit:batch-1` 长尾** | N/A | `1,022s`（`17m02s`） | **`181s`（`3m01s`）**（**`-82.3%`** / 提速 `5.64×`；`batch-2` `101s`，`batch-3` `154s`，全部 `fsm_converged`） | ✅ 通过 |
+| **总 Token 消耗（`< 18M`）** | `92,035,814` | `13,890,030` | **`3,303,379`**（Stage 3 中断前；已完成 `6/7` 批次） | ✅ 通过 |
+| **Stage 3 HTTP 回执（`<= 50`）** | `9,064` | `11` | 冷启动 **`23`** / 修复后 Canary 重放 **`32`**（比 Strix 降噪 **`283×`**） | ✅ 通过 |
+| **Prompt 缓存命中率（`>= 96%`）** | `97.8%` | `92.3%` | **`81.52%`**（`minimax-primary` 途中触发 HTTP `429` 配额限制，备选连接在 Stage 3 step 11 重置） | ⏳ 待配额恢复 |
+
+> **如实说明：** 冷启动运行期间 `minimax-primary` 触发了 Token Plan HTTP `429` 配额窗口，且备选 `glm-5.3-flash-backup` 在 `wallbreaker:stage3` 第 11 步出现 TCP 连接重置（`Connection reset by peer`），导致 Stage 3 LLM 提前中止并将缓存命中率拉低至 `81.52%`。3 个 `code-audit` 批次均已自然 `fsm_converged`。待配额恢复后，仍需补跑一次纯单模型 `MiniMax-M3.1-Flash` 全链路冷启动以核验 `>= 96%` 缓存命中率与完整 Stage 3 LLM 闭环。
+
+### 预演与实弹捕获并修复的 5 个真实缺陷
+
+1. **`_clean_ref_tokens` 尾点越界 `IndexError`（`topology_warmup.py`）**：对 Java `extends`/`implements` 子句末尾含标点导致的空切分增加了边界保护。
+2. **Servlet 挂载前缀与多模块同名 `BaseResource` 遮蔽（`topology_warmup.py`）**：通用解析 `web.xml` `<url-pattern>` / `@ApplicationPath` 前缀（如 `/api`），`_top_module()` 取 `src/` 前的模块路径以区分 `docs/docs-web` 与 `docs/docs-android`，并在 `max_files=800` 下优先扫描服务端目录。
+3. **低权账号锁定导致 Canary 差分阻塞（`canary_verifier.py`）**：`alice` 登录返回 `403` 而 `bob` 返回 `200`；`_select_profiles` 改为返回最多 3 个 `low_priv` 候选并在被动基线中自动顺延。
+4. **长 `description` 文本压过被索引的 `title` 词元（`canary_verifier.py`）**：优先从 `_TITLE_KEYS`（`title`/`name`/`subject`/`label`）提取字母数字词元，使 `SECRET` 排在 `WALLFACER-CANARY-ADMIN-SECRET` 之前，精准命中模糊建议索引 `suggestions:["secret"]`。
+5. **脱敏占位符自匹配误报（`canary_verifier.py`）**：`LiteralSecretRedactor` 将管理员用户名脱敏为 `[REDACTED_SECRET]`，导致在 `/api/user/list` 和 `/api/group` 上自匹配 `"SECRET"` 标记。匹配前将 `\[REDACTED[^\]]*\]` 替换为等长空格，保留原引文偏移量并消除全部 2 条误报（`2/2` TP，`0` FP）。

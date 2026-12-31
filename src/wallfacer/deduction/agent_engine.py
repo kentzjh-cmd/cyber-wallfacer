@@ -10,6 +10,7 @@ and evidence-gated ``record_gate_verdict``.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +31,7 @@ from wallfacer.agentcore.tools import build_wallbreaker_tools
 from wallfacer.deduction.context_brief import CrossLayerAuditBrief
 from wallfacer.deduction.engine import WallbreakerDeductionEngine
 from wallfacer.deduction.frontier import derive_frontier_feedback, rank_frontier_chains
+from wallfacer.deduction.topology_warmup import build_topology_warmup
 from wallfacer.graph import GraphStore
 from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import (
@@ -40,6 +42,11 @@ from wallfacer.models import (
     VerificationTaskStatus,
 )
 from wallfacer.sandbox import AsyncProbeDispatcher, VerificationSandbox
+from wallfacer.sandbox.canary_verifier import (
+    CanaryRouteTarget,
+    CanaryVerificationReport,
+    run_canary_differential_verifier,
+)
 
 _WALLBREAKER_STAGE3_SYSTEM_PROMPT = (
     "You are Cyber Wallfacer's Stage 3/4 Wallbreaker Verification Agent. "
@@ -204,6 +211,17 @@ class WallbreakerAgentEngine:
             else {}
         )
 
+        # Deterministic zero-LLM Canary differential pass before Stage 3 Agent runs.
+        canary_findings_summary: list[dict[str, Any]] = []
+        if self.http_session is not None and available_profiles:
+            canary_report = self._run_and_persist_canary_checks(
+                store=store,
+                project_id=project_id,
+                available_profiles=available_profiles,
+                profile_tiers=profile_tiers,
+            )
+            canary_findings_summary = canary_report.to_summary_list()
+
         def _frontier_provider(
             *,
             store: GraphStore,
@@ -266,6 +284,7 @@ class WallbreakerAgentEngine:
                 store=store,
                 cross_layer_brief=self.cross_layer_brief,
                 has_http_session=self.http_session is not None,
+                canary_findings=canary_findings_summary,
             )
             try:
                 run_result = harness.run(
@@ -324,6 +343,65 @@ class WallbreakerAgentEngine:
             termination_reason=termination,
         )
 
+    def _run_and_persist_canary_checks(
+        self,
+        *,
+        store: GraphStore,
+        project_id: str,
+        available_profiles: Sequence[str],
+        profile_tiers: dict[str, str],
+    ) -> CanaryVerificationReport:
+        roots = [
+            p
+            for p in (self.workspace_root, *(Path(r) for r in self.allowed_roots))
+            if p.is_dir()
+        ]
+        warmup = build_topology_warmup(roots, store, project_id)
+        routes = [
+            CanaryRouteTarget(
+                method=r.method,
+                path=r.path,
+                path_params=r.path_params,
+                query_params=r.query_params,
+                is_write=r.is_write,
+                is_search_or_list=r.is_search_or_list,
+            )
+            for r in warmup.route_params
+        ]
+        if not routes:
+            return CanaryVerificationReport(skipped_reason="no_routes_discovered")
+        report = run_canary_differential_verifier(
+            self.http_session,
+            routes,
+            available_profiles,
+            profile_tiers=profile_tiers,
+        )
+        if report.findings:
+            from wallfacer.service.actions.session_finding_actions import (
+                action_record_stateful_finding,
+            )
+
+            for finding in report.findings:
+                last_rid = finding.receipt_ids[-1]
+                try:
+                    action_record_stateful_finding(
+                        self.http_session,  # type: ignore[arg-type]
+                        {
+                            "title": finding.title,
+                            "vuln_type": finding.vuln_type.value,
+                            "summary": finding.detail,
+                            "receipt_ids": list(finding.receipt_ids),
+                            "verbatim_quotes": {last_rid: finding.verbatim_quote},
+                            "entry_point": finding.path,
+                        },
+                        store=store,
+                        project_id=project_id,
+                    )
+                except Exception as exc:
+                    logging.getLogger(__name__).debug("canary finding persist failed: %s", exc)
+                    continue
+        return report
+
     @staticmethod
     def _build_stage3_prompt(
         project_id: str,
@@ -333,6 +411,7 @@ class WallbreakerAgentEngine:
         cross_layer_brief: CrossLayerAuditBrief | None = None,
         has_http_session: bool = False,
         max_prompt_chains: int = 40,
+        canary_findings: Sequence[dict[str, Any]] = (),
     ) -> str:
         available_profiles: tuple[str, ...] = (
             tuple(cross_layer_brief.available_auth_profiles)
@@ -395,6 +474,11 @@ class WallbreakerAgentEngine:
                     "confirmed finding via record_stateful_finding with real receipt_ids "
                     "and verbatim_quotes."
                 )
+        if canary_findings:
+            parts.append(
+                "Deterministic Canary Verifier findings ALREADY persisted (do not re-probe):\n"
+                f"{json.dumps(list(canary_findings), ensure_ascii=False, indent=2)}"
+            )
         return "\n\n".join(parts)
 
 
