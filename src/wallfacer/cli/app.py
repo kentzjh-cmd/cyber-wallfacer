@@ -478,9 +478,16 @@ def build_parser() -> argparse.ArgumentParser:
     skill_p = sub.add_parser("skill", help="Show or install packaged Cyber Wallfacer skills (SKILL.md)")
     skill_sub = skill_p.add_subparsers(dest="skill_action", required=True)
     skill_sub.add_parser("show", help="Print the packaged SKILL.md to stdout")
-    skill_inst = skill_sub.add_parser("install", help="Install packaged skills for agy, agents, claude, cursor, codex, or --dir")
-    skill_inst.add_argument("--target", choices=("agy", "agents", "claude", "cursor", "codex"), default="agy",
-                            help="Preset install target (agy, agents, claude, cursor, or codex)")
+    skill_inst = skill_sub.add_parser(
+        "install",
+        help="Install packaged skills for a supported coding agent target or --dir",
+    )
+    skill_inst.add_argument(
+        "--target",
+        choices=("agy", "agents", "claude", "cursor", "codex", "mcode", "zcode", "pi", "opencode", "kimi"),
+        default="agy",
+        help="Preset install target (agy, agents, claude, cursor, codex, mcode, zcode, pi, opencode, kimi)",
+    )
     skill_inst.add_argument("--dir", default="", help="Custom destination directory for SKILL.md (overrides --target)")
     skill_inst.add_argument("--force", action="store_true", help="Overwrite an existing SKILL.md if present")
 

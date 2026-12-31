@@ -41,7 +41,7 @@ uvx --from cyber-wallfacer wallfacer onboard .
 | **Cursor** | Add `.cursor/mcp.json` below and run `wallfacer skill install --target cursor` |
 
 <details>
-<summary>Cursor <code>.cursor/mcp.json</code> & source-checkout MCP snippet</summary>
+<summary>Cursor <code>.cursor/mcp.json</code>, additional Coding Agents (mcode/zcode/pi/opencode/kimi) & source-checkout MCP snippet</summary>
 
 ```json
 {
@@ -52,6 +52,17 @@ uvx --from cyber-wallfacer wallfacer onboard .
     }
   }
 }
+```
+
+Install packaged skills for additional Coding Agents (or use `--target agents` for repo-local `.agents/skills/` shared by OpenCode, Pi, ZCode, and Kimi Code):
+
+```bash
+wallfacer skill install --target mcode     # MiniMax Code CLI / Desktop (~/.minimax/skills/)
+wallfacer skill install --target zcode     # Zhipu ZCode CLI / Desktop (~/.zcode/skills/)
+wallfacer skill install --target pi        # Pi Coding Agent (~/.pi/agent/skills/)
+wallfacer skill install --target opencode  # OpenCode (~/.config/opencode/skills/)
+wallfacer skill install --target kimi      # Kimi Code CLI (~/.kimi/skills/)
+wallfacer skill install --target agents    # Repo-local ./.agents/skills/ (OpenCode, Pi, ZCode, Kimi Code)
 ```
 
 From a source checkout (without `pip install`):

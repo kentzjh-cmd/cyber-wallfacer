@@ -1,0 +1,31 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.kentzjh-cmd/cyber-wallfacer",
+  "description": "Blue-team-first, white-box AI security agent for reverse attack-chain deduction, multi-layer verification, and risk closure.",
+  "repository": {
+    "url": "https://github.com/kentzjh-cmd/cyber-wallfacer",
+    "source": "github"
+  },
+  "version": "0.14.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "cyber-wallfacer",
+      "version": "0.14.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "named",
+          "name": "--allow-root",
+          "value": "."
+        }
+      ]
+    }
+  ]
+}

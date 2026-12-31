@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "wallfacer": {
+      "command": "wallfacer",
+      "args": [
+        "mcp",
+        "--allow-root",
+        "."
+      ]
+    }
+  }
+}

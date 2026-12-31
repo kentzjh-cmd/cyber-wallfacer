@@ -11,7 +11,8 @@ from wallfacer import __version__
 from wallfacer.guardrails import AgentGuardrailError, RegexRedactor
 from wallfacer.sandbox import build_workspace_sandbox as _default_build_workspace_sandbox
 
-MCP_PROTOCOL_VERSION = "2024-11-05"
+MCP_SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = ("2024-11-05", "2025-03-26", "2025-06-18")
+MCP_PROTOCOL_VERSION = MCP_SUPPORTED_PROTOCOL_VERSIONS[-1]
 SERVER_NAME = "cyber-wallfacer"
 SERVER_VERSION = __version__
 
@@ -100,17 +101,27 @@ def handle_mcp_message(
 
     try:
         if method == "initialize":
+            requested = params.get("protocolVersion")
+            negotiated = (
+                requested
+                if isinstance(requested, str) and requested in MCP_SUPPORTED_PROTOCOL_VERSIONS
+                else MCP_PROTOCOL_VERSION
+            )
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "protocolVersion": negotiated,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 },
             }
         if method == "ping":
             return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+        if method == "resources/list":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": []}}
+        if method == "prompts/list":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"prompts": []}}
         if method == "tools/list":
             return {
                 "jsonrpc": "2.0",
@@ -199,6 +210,7 @@ def serve_mcp_stdio(
 
 __all__ = [
     "MCP_PROTOCOL_VERSION",
+    "MCP_SUPPORTED_PROTOCOL_VERSIONS",
     "SERVER_NAME",
     "SERVER_VERSION",
     "handle_mcp_message",

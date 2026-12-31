@@ -62,6 +62,8 @@ Treat `_state` as the authoritative workflow cursor—even after context compact
 - **Pipeline depth**: Default `verify=true` uses zero LLM tokens; add `use_llm=true` (targeted recon) or `audit_code=true` (deep semantic audit) only when needed.
 - **Benign controls & HTTP 200 authz traps**: Always pair live probes with a benign `control` request and verify RBAC/IDOR outcomes with body markers, not HTTP status codes alone.
 - **Manifest & proxy hygiene**: Keep only the active proxy config under `sources/waf/proxy/`; editing an anchored file automatically reverts its review status to `unreviewed`.
+- **No-MCP CLI fallback**: Clients without MCP enabled (such as native `pi` or shell-only agents) can run the full workflow directly via bash using `wallfacer onboard .`, `wallfacer run --workspace <workspace-dir> --verify --close`, and `wallfacer gate --workspace <workspace-dir>`.
+- **Long-task timeout guardrail**: Clients with 60s–150s default MCP tool timeouts (such as `zcode` and `kimi`) should prefer single-step tools (`wallfacer_orient`, `wallfacer_graph_query`, `wallfacer_verify_anchor`, `wallfacer_sandbox_probe(action="submit"/"poll")`) or configure the MCP server `timeout` to `>= 180000` ms before invoking `wallfacer_run_pipeline`.
 
 ## Equivalent CLI Quick Reference
 
