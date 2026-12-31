@@ -205,3 +205,49 @@
 2. **Agent 创建的 `cfg:*` 规则与报告/规则源错位归轴**（`workspace/manifest.py`）：将 `AGENT_ANCHORED` 来源的 `cfg:*` 节点排除出 `rules` 轴，将报告型 provider（`trivy`、`grype`、`qualys`、`defender`、`sarif`、`semgrep-sarif`）及 `ControlLayer.WAF`/`EDR` 规则源排除出 `cfg_list`（PR #210），并优先读取 `attrs.get("pkg")` 以保留精确 Maven/npm 包坐标。
 3. **增量 `deduce` 丢失未变动存量 CVE 链**（`service/impact_router.py`、`cli/commands/run.py`、`service/actions/verify_actions.py`，PR #210）：由于 `graph_snapshot.json` 仅存节点与边，改从 `base_dir / "chains.json"` 重建未变动 `*:cve` 链至 `IncrementalContext.preserved_cve_chains`，并在增量 `deduce` 后合并回图谱与 `chains`。
 4. **增量模式误重入 `WallbreakerAgentEngine` 及规则富化指纹抖动**（`cli/commands/run.py:849`、`workspace/manifest.py`，PR #211）：在 Stage 3 分支增加 `not inc_mode` 防止 Exp-D 重跑 800+ 未变更链；同时为 `RuleAssetEntry.semantic_fp` 引入 `_RULE_SEMANTIC_ATTRS` 白名单，免疫 Agent 富化评注字段（`summary`、`snippet`、`residual_gaps`、`agent_reviewed` 等），将 Exp-A 从 `41.17s` / `run_deduce=True` 收敛至 `4.979s` / `is_empty=True`。
+
+---
+
+## 9. `v0.14.0` Teedy 全新冷启动实弹回归（2026-12-30）
+
+> 基线：`main` @ `2498b85`（`v0.14.0`，N7 + N8）｜靶场：未修改 **`sismics/docs v1.12`（Teedy）** Docker 栈（`wf-teedy-app` + `wf-teedy-waf`，`auth_profiles` `3/3 ok`）｜模式：全新冷启动（移除旧 `graph_snapshot.json`），模型 `MiniMax-M3.1-Flash`
+
+### 9.1 N8 冷启动与历史全量基线对比（`20261229T044353Z-0ef536`）
+
+| 指标 | 历史基线（`20261229T044353Z-0ef536`） | 确定性冷启动（`20261230T155505Z-2043ad`） | **`v0.14.0` Live-LLM（`20261230T165516Z-79a710`）** | 较历史基线变化 |
+| --- | ---: | ---: | ---: | ---: |
+| 墙钟耗时 | `54m12s` | `67s` | **`29m33s`**（`1,773s`） | **`-45.5%`** |
+| 总步数 / 工具调用 | `370 / —` | `0 / 0` | **`290 / 581`** | **步数 `-21.6%`** |
+| 总 Tokens（`prompt / 缓存命中`） | `23,244,737` | `0` | **`13,890,030`**（`13.38M` / **`92.3%`**） | **Tokens `-40.2%`** |
+| 终止状态（收敛批次） | `fsm_converged`（`6/6`） | `completed` | **`fsm_converged`（`7/7`，空 `stderr`）** | `100%` 自然收敛 |
+| 图谱节点 / 边（对齐 / 未对齐） | `1,010 / 1,067`（`42 / —`） | `828 / 825`（`7 / 3`） | `850 / 857`（`30 / 1`） | 仅剩 `1` 个未对齐节点（`alpine-importer`） |
+| 攻击链（`mitigated / exploitable / check`） | `885`（`—`） | `65`（`41 / 0 / 24`） | **`73`（`41 / 4 / 28`）** | 无重复链膨胀 |
+| `sandbox_confirmed` / 回执 | `— / 34` | `0 / 0` | **`2 / 11`** | 实弹核验通过 |
+| Top 1 Choke Point | — | `ctr:<workspace>/repos/docs`（`100%`） | **`teedy-compose-direct-port-publish`（`77.8%`，`21/27`）** | 直切 WAF 绕过源站暴露 |
+
+### 9.2 分批次指标
+
+| 批次 | 终止原因 | 步数 / 调用 | 总 Tokens | 缓存命中率 | 耗时 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `config-recon:batch-1` | `fsm_converged` | `37 / 74` | `1,567,730` | `91.1%` | `225s` |
+| `config-recon:batch-2` | `fsm_converged` | `32 / 73` | `1,331,939` | `90.7%` | `288s` |
+| `config-recon:batch-3` | `fsm_converged` | `58 / 113` | `2,842,734` | **`95.2%`** | `312s` |
+| `code-audit:batch-1` | `fsm_converged` | `55 / 121` | `3,279,339` | `93.4%` | `1,022s` |
+| `code-audit:batch-2` | `fsm_converged` | `40 / 69` | `1,451,012` | `91.8%` | `625s` |
+| `code-audit:batch-3` | `fsm_converged` | `31 / 60` | `1,310,596` | `89.5%` | `770s` |
+| `wallbreaker:stage3` | `fsm_converged` | `37 / 71` | `2,106,680` | `90.6%` | `248s` |
+
+### 9.3 标准导出、空操作增量检查与 LLM 增量发现
+
+- **SARIF 2.1.0**：确定性基线 `65` 条结果（`62` 条 `codeFlows`）；Live-LLM `73` 条结果（`68` 条 `codeFlows`：`66` `code_confirmed`、`5` `hardening_hypothesis`、`2` `runtime_proven`）。
+- **OpenVEX 与 `trivy fs --vex`**：确定性基线 `24` `under_investigation`、`41` `not_affected`（`vulnerable_code_not_in_execute_path`）；Live-LLM `28` `under_investigation`、`4` `affected`、`41` `not_affected`（`vulnerable_code_not_in_execute_path`）。`trivy fs --skip-db-update --skip-java-db-update --offline-scan --vex` 退出码 **`0`**。
+- **空操作增量检查（`20261230T172517Z-1a71b3`，基于修复前清单）**：`8s`、`0` LLM tokens；同样暴露 3 个 Agent 创建规则节点（`edr-policy:host-teedy-docker:none`、`teedy-admin-bootstrap-credential`、`teedy-default-admin-credential`）。BUG-1 修复后重建清单差分：**`is_empty=True`**（`rules`：`707 == 707`）。
+- **LLM 增量发现**：
+  - `runtime_proven`：`docs/docker-compose.yml:7` 直接将 Jetty 源站端口发布至 `0.0.0.0:8080 -> :18096`，可绕过 ModSecurity CRS WAF（`sink:stateful:rcpt-c63f6527d99c13ce`）。
+  - `code_confirmed`：`JwtBasedSecurityFilter.getPublicKey` SSRF（`JwtBasedSecurityFilter.java:121`）、`JwtBasedSecurityFilter.authenticate` 鉴权弱点（`JwtBasedSecurityFilter.java:71`）。
+  - `refuted`：`EncryptionUtil.SALT` 常量（`EncryptionUtil.java:26`）、`VideoFormatHandler.java:36`（`ProcessBuilder(List)`）。
+
+### 9.4 捕获并修复的缺陷（`BUG-5`）
+
+- **BUG-5 — `review_ast_finding` 未同步抑制关联 `vuln:sink:*` 节点，且将 `needs_review` 误映射为 `ReviewStatus.CONFIRMED`（`src/wallfacer/service/actions/graph_write_actions.py`）**：驳回 3 个 Semgrep 风险点（`308f7d41ce3a5941`、`7d984429eecbdbcb`、`f5f2dea038f71473`）时仅下调边置信度，未抑制伴生 `vuln:sink:*` 节点，导致遗留孤立 `:no-route` `needs_sandbox_check` 链；同时另一批次对 `sink:7d984429eecbdbcb:cmd_injection` 的 `needs_review` 判定被错误写入为 `ReviewStatus.CONFIRMED`。修复：将 `review_status`/`review_reason`/`false_positive`/`suppressed` 同步传播至伴生 `vuln:sink:*` 节点，并将 `needs_review` 正确映射至 `ReviewStatus.UNREVIEWED`。
+- 同场独立复现 **BUG-1**（3 个 Agent 新建规则节点）与 **BUG-2**（`code-audit:batch-1` 第 `53`/`54` 步 `review_ast_finding` `start_line=None`），已在本 PR 一并修复。

@@ -206,3 +206,49 @@ All 4 controlled incremental experiments ran with identical Live-LLM flags (`--i
 3. **Unchanged CVE chains dropped during incremental `deduce`** (`service/impact_router.py`, `cli/commands/run.py`, `service/actions/verify_actions.py`, PR #210): reconstructed surviving unchanged `*:cve` chains from `base_dir / "chains.json"` (since `graph_snapshot.json` persists nodes/edges only) into `IncrementalContext.preserved_cve_chains` and merged them back after `deduce`.
 4. **Incremental `WallbreakerAgentEngine` re-entry & rule-enrichment fingerprint drift** (`cli/commands/run.py:849`, `workspace/manifest.py`, PR #211): forced `not inc_mode` on the Stage 3 `WallbreakerAgentEngine` branch so Exp-D never re-audits 800+ unchanged chains, and filtered `RuleAssetEntry.semantic_fp` through the `_RULE_SEMANTIC_ATTRS` whitelist so agent-enrichment commentary (`summary`, `snippet`, `residual_gaps`, `agent_reviewed`, etc.) never invalidates `waf-crs-teedy` on no-op runs (turning Exp-A from `41.17s` / `run_deduce=True` into `4.979s` / `is_empty=True`).
 
+---
+
+## 9. `v0.14.0` Clean Cold-Start Live-Fire Regression on Teedy (2026-12-30)
+
+> Baseline: `main` @ `2498b85` (`v0.14.0`, N7 + N8) | Target: unmodified **`sismics/docs v1.12` (Teedy)** Docker stack (`wf-teedy-app` + `wf-teedy-waf`, `auth_profiles` `3/3 ok`) | Mode: clean cold-start (prior `graph_snapshot.json` removed), model `MiniMax-M3.1-Flash`
+
+### 9.1 N8 Cold-Start Comparison vs. Prior Full Baseline (`20261229T044353Z-0ef536`)
+
+| Metric | Prior Baseline (`20261229T044353Z-0ef536`) | Det. Cold-Start (`20261230T155505Z-2043ad`) | **`v0.14.0` Live-LLM (`20261230T165516Z-79a710`)** | Delta vs. Prior |
+| --- | ---: | ---: | ---: | ---: |
+| Wall-Clock Elapsed | `54m12s` | `67s` | **`29m33s`** (`1,773s`) | **`-45.5%`** |
+| Total Steps / Tool Calls | `370 / —` | `0 / 0` | **`290 / 581`** | **`-21.6%` steps** |
+| Total Tokens (`prompt / cache hit`) | `23,244,737` | `0` | **`13,890,030`** (`13.38M` / **`92.3%`**) | **`-40.2%` tokens** |
+| Termination (`batches converged`) | `fsm_converged` (`6/6`) | `completed` | **`fsm_converged` (`7/7`, empty `stderr`)** | `100%` natural convergence |
+| Graph Nodes / Edges (`aligned / unaligned`) | `1,010 / 1,067` (`42 / —`) | `828 / 825` (`7 / 3`) | `850 / 857` (`30 / 1`) | Only `1` unaligned (`alpine-importer`) |
+| Chains (`mitigated / exploitable / check`) | `885` (`—`) | `65` (`41 / 0 / 24`) | **`73` (`41 / 4 / 28`)** | Cleanly bounded (zero duplicate explosion) |
+| `sandbox_confirmed` / Receipts | `— / 34` | `0 / 0` | **`2 / 11`** | Verified live |
+| Rank-1 Choke Point | — | `ctr:<workspace>/repos/docs` (`100%`) | **`teedy-compose-direct-port-publish` (`77.8%`, `21/27`)** | Cuts WAF-bypass origin exposure |
+
+### 9.2 Per-Batch Telemetry
+
+| Batch | Termination | Steps / Calls | Total Tokens | Cache Hit % | Elapsed |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `config-recon:batch-1` | `fsm_converged` | `37 / 74` | `1,567,730` | `91.1%` | `225s` |
+| `config-recon:batch-2` | `fsm_converged` | `32 / 73` | `1,331,939` | `90.7%` | `288s` |
+| `config-recon:batch-3` | `fsm_converged` | `58 / 113` | `2,842,734` | **`95.2%`** | `312s` |
+| `code-audit:batch-1` | `fsm_converged` | `55 / 121` | `3,279,339` | `93.4%` | `1,022s` |
+| `code-audit:batch-2` | `fsm_converged` | `40 / 69` | `1,451,012` | `91.8%` | `625s` |
+| `code-audit:batch-3` | `fsm_converged` | `31 / 60` | `1,310,596` | `89.5%` | `770s` |
+| `wallbreaker:stage3` | `fsm_converged` | `37 / 71` | `2,106,680` | `90.6%` | `248s` |
+
+### 9.3 Standard Exports, No-Op Incremental Check & LLM Discoveries
+
+- **SARIF 2.1.0**: Det `65` results (`62` `codeFlows`); Live `73` results (`68` `codeFlows`: `66` `code_confirmed`, `5` `hardening_hypothesis`, `2` `runtime_proven`).
+- **OpenVEX & `trivy fs --vex`**: Det `24` `under_investigation`, `41` `not_affected` (`vulnerable_code_not_in_execute_path`); Live `28` `under_investigation`, `4` `affected`, `41` `not_affected` (`vulnerable_code_not_in_execute_path`). `trivy fs --skip-db-update --skip-java-db-update --offline-scan --vex` exited **`0`**.
+- **No-op incremental check (`20261230T172517Z-1a71b3`, pre-BUG-1 baseline manifest)**: `8s`, `0` LLM tokens; exposed the same 3 agent-created rule nodes (`edr-policy:host-teedy-docker:none`, `teedy-admin-bootstrap-credential`, `teedy-default-admin-credential`). Rebuilt manifest diff post-BUG-1 fix: **`is_empty=True`** (`rules`: `707 == 707`).
+- **LLM incremental discoveries**:
+  - `runtime_proven`: `docs/docker-compose.yml:7` direct Jetty origin port publish (`0.0.0.0:8080 -> :18096`) bypassing ModSecurity CRS WAF (`sink:stateful:rcpt-c63f6527d99c13ce`).
+  - `code_confirmed`: `JwtBasedSecurityFilter.getPublicKey` SSRF (`JwtBasedSecurityFilter.java:121`), `JwtBasedSecurityFilter.authenticate` auth weakness (`JwtBasedSecurityFilter.java:71`).
+  - `refuted`: `EncryptionUtil.SALT` constant (`EncryptionUtil.java:26`), `VideoFormatHandler.java:36` (`ProcessBuilder(List)`).
+
+### 9.4 Defect Discovered & Fixed (`BUG-5`)
+
+- **BUG-5 — `review_ast_finding` left companion `vuln:sink:*` nodes unsuppressed and mapped `needs_review` to `ReviewStatus.CONFIRMED` (`src/wallfacer/service/actions/graph_write_actions.py`)**: Refuting 3 Semgrep sinks (`308f7d41ce3a5941`, `7d984429eecbdbcb`, `f5f2dea038f71473`) lowered edge confidence without suppressing their companion `vuln:sink:*` nodes, leaving orphaned `:no-route` `needs_sandbox_check` chains; meanwhile a sibling `needs_review` verdict on `sink:7d984429eecbdbcb:cmd_injection` mapped to `ReviewStatus.CONFIRMED`. Fixed both: propagate `review_status`/`review_reason`/`false_positive`/`suppressed` to companion `vuln:sink:*` nodes, and map `needs_review` -> `ReviewStatus.UNREVIEWED`.
+- Also independently reproduced **BUG-1** (`3` agent-created rule nodes) and **BUG-2** (`start_line=None` on `review_ast_finding` in `code-audit:batch-1` steps `53`/`54`), both resolved in this PR.
+

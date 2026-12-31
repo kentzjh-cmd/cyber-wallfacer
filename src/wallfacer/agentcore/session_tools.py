@@ -201,7 +201,15 @@ class RecordStatefulFindingTool(_GraphSessionToolBase):
                 "description": "OMIT when lines were already read via read_code_context in this session.",
             },
             "remediation_title": {"type": "string"}, "remediation_patch_preview": {"type": "string"},
-            "verdict": {"type": "string", "enum": ["confirmed", "refuted"], "default": "confirmed"},
+            "verdict": {
+                "type": "string",
+                "enum": ["confirmed", "refuted"],
+                "default": "confirmed",
+                "description": (
+                    "Use 'confirmed' only for verified exploitable risks; set 'refuted' when receipts "
+                    "prove a module/endpoint is disabled, shadowed, or unreachable at runtime."
+                ),
+            },
         },
         "required": ["title", "vuln_type", "summary", "receipt_ids"],
     }

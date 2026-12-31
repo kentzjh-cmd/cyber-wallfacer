@@ -185,7 +185,7 @@ def action_record_stateful_finding(
 
     is_anchored = bool(canonical_code_refs)
     raw_verdict = str(args.get("verdict") or "").strip().lower()
-    inferred_refuted = is_refuted_text(title)
+    inferred_refuted = is_refuted_text(title, summary)
     is_refuted = raw_verdict == "refuted" or (not raw_verdict and inferred_refuted)
     if is_refuted:
         grade = EvidenceGrade.REFUTED

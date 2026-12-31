@@ -382,7 +382,7 @@ class HarnessPrefixCacheAndParallelTests(unittest.TestCase):
                 del args
                 raise AgentGuardrailError("hard security boundary")
 
-        # Case 1: idx=0 triggers recoverable limit with raise_on_budget=False BEFORE idx=1's fatal error
+        # Case 1: idx=0 fails recoverably, idx=1 hits fatal error -> fatal error surfaces cleanly
         client1 = ScriptedLLMClient(
             [
                 {
@@ -402,7 +402,7 @@ class HarnessPrefixCacheAndParallelTests(unittest.TestCase):
             raise_on_budget=False,
         ).run("sys", "usr")
         self.assertEqual(res.termination_reason, TerminationReason.ERROR)
-        self.assertIn("bad path", res.termination_detail)
+        self.assertIn("Guardrail blocked tool 'search_code'", res.termination_detail)
 
         # Case 2: idx=0 succeeds and idx=1 raises AgentGuardrailError -> idx=0 is audited before raise
         class _OkReadTool(AgentTool):

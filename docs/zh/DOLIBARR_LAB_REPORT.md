@@ -198,3 +198,53 @@ PR #127（`205709b`）已合并修复：
 - **工具 Schema 与上下文效率**：为 `RecordGateVerdictTool` 补齐 `evidences.items` Schema（含 `receipt:` 必须携带 `quote="..."` 提示）及摘要字段别名；为 `QueryGraphTool` 增加可选 `provenance` / `node_id_prefix` 过滤；为 `SubmitSandboxProbeTool` 补全实时沙箱支持阶段提示；为 `PollSandboxProbesTool` 增加默认终态去重（`include_delivered=false`）；在 `RecordStatefulFindingTool` / `AnchorRuntimeObservationTool` 明确已读上下文时省略 `code_quotes`（畸形 JSON 报错 `3 -> 0`）。
 - **立足点解锁契约对齐**：在 `session_tools.py` 为锚定有状态节点持久化 `endpoint_node_id`，并在 `deduction/frontier.py` 同时识别 `verified_by_stateful_session` 与入向 `CALLS`/`OBSERVED_AS` 边。
 - **备用模型切换实测**：实测验证 `glm-5.3-flash-backup` 原生工具调用正常（`5.26s`）、主模型硬配额 HTTP 429 零退避快速失败切换（`primary_hits=1`，`2.88s` 切至备模型），以及冷却期内粘性直连备模型（`primary_hits=1`，`1.63s`）。
+
+---
+
+## 9. `v0.14.0` 全新冷启动实弹验证与问题修复（2026-12-30）
+
+> 基线：`main` @ `2498b85`（`v0.14.0`，含 N7 开放标准、N8 工具蒸馏、`deduce_subgraph`、`WIND_DOWN` 只写守卫）｜靶场：未修改 **Dolibarr 24.0.4** 三节点环境（`node-edge-proxy` + `node-workload` + `cj-dolibarr-mariadb`，`auth_profiles` `3/3 ok`）｜模式：全新冷启动（移除旧 `graph_snapshot.json`），模型 `MiniMax-M3.1-Flash`
+
+### 9.1 运行汇总与历史基线对比
+
+| 运行 | 模式 / 参数 | 节点 / 边（对齐 / 未对齐） | 攻击链（`mitigated / exploitable / check`） | `sandbox_confirmed`（回执） | Tokens（Prompt / 缓存命中） | 墙钟耗时 | 结果 |
+| --- | --- | --- | --- | ---: | --- | ---: | --- |
+| 确定性基线（`20261230T155416Z-c3180f`） | `--verify --include-crown-jewels --include-cves` | `108 / 60`（`1 / 1`） | `50`（`4 / 0 / 46`） | `4`（`8`） | `0` | `13s` | `completed`（`exit 0`） |
+| **Live-LLM（`20261230T155451Z-d17918`）** | `--recon-config --audit-code --verify --use-llm --include-crown-jewels --include-cves` | **`143 / 130`（`57 / 0`）** | **`59`（`5 / 2 / 52`）** | **`2`（`17`）** | **`19,138,764`**（`18.68M` / **`94.2%`**） | **`60m14s`**（`3,614s`） | `error`\*（`exit 0`，空 `stderr`） |
+| 空操作增量（`20261230T165529Z-3d7e19`，修复前） | `--incremental --base-run 20261230T155451Z-d17918` | `139 / 110`（`7 / 13`） | `77`（`8 / 7 / 62`） | `6` | `0` | `14s` | 暴露 **BUG-1**（`is_empty=False`、`pruned_nodes=4`、`revived_chains=15`） |
+| 重建清单差分（BUG-1 修复后） | 基于保存快照执行 `build_asset_manifest` + `diff_manifests` | — | — | — | `0` | — | **`is_empty=True`**（`rules`：`['waf-43-backend-nginx']` == `['waf-43-backend-nginx']`） |
+
+*\*`5/6` 个批次自然 `fsm_converged`；`code-audit:batch-1` 在第 `64` 步因下文 **BUG-2** 触发 `termination_reason="error"`。*
+
+### 9.2 分批次指标与缓存命中率
+
+| 批次 | 终止原因 | 步数 / 调用 | 总 Tokens | 缓存命中率 | 耗时 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `config-recon:batch-1` | `fsm_converged` | `19 / 46` | `370,956` | `83.2%` | `211s` |
+| `config-recon:batch-2` | `fsm_converged` | `78 / 163` | `5,042,454` | **`97.7%`** | `675s` |
+| `code-audit:batch-1` | `error`（**BUG-2**） | `64 / 180` | `7,427,151` | `94.0%` | `1,658s` |
+| `code-audit:batch-2` | `fsm_converged` | `31 / 62` | `1,676,629` | `88.8%` | `544s` |
+| `code-audit:batch-3` | `fsm_converged` | `35 / 65` | `1,548,654` | `91.5%` | `478s` |
+| `wallbreaker:stage3` | `fsm_converged` | `52 / 100` | `3,072,920` | `94.5%` | `785s` |
+
+### 9.3 标准导出与 LLM 增量发现
+
+- **SARIF 2.1.0（`wallfacer export --format sarif`）**：
+  - 确定性基线：`50` 条结果（`4` 条 `codeFlows`）。
+  - Live-LLM：`59` 条结果（`7` 条 `codeFlows`：`7` `runtime_proven`、`52` `hardening_hypothesis`），`version: "2.1.0"`。
+- **OpenVEX（`wallfacer export --format openvex`）**：
+  - 确定性基线：`46` `under_investigation`、`4` `not_affected`（全部 4 条真实 Dolibarr CVE 均附带 `inline_mitigations_already_exist`）。
+  - Live-LLM：`52` `under_investigation`、`5` `not_affected`（`inline_mitigations_already_exist`）、`2` `affected`（见下文 **BUG-3**）。
+- **LLM 增量发现（超出 4 条 Trivy CVE 与 Semgrep 基线）**：
+  - 新增 `60` 条 Agent 锚定/推断跨层边（未对齐节点从确定性 `1` 降至 **`0`**）。
+  - `code_confirmed`：`Sabre\DAV\FS\Directory::getChild()` 路径穿越（`Directory.php:74`）、`Sabre\DAV\Server` 根集合挂载 IDOR（`fileserver.php:198`）。
+  - `hardening_hypothesis`：`install/phpinfo.php:26` 无鉴权 `phpinfo()`、`public/members/public_list.php:203` 未转义数据库输出 XSS、`admin/tools/ui/components/test_buttons.php:27` 仅依赖配置开关的鉴权门槛。
+  - `refuted`：驳回 `fileserver.php:246` `Auth\Plugin` 误报与 `api/index.php:66` `DOLENTITY` 误报。
+  - 实弹运行时证明（`17` 份回执）：确认 WebDAV 模块禁用（`CVE-2026-142691`/`156009` 与 `fileserver.php:198` 运行时不可达）以及后端 Nginx 缺少 `fastcgi_split_path_info` 遮蔽 `/api/index.php/<object>`。
+
+### 9.4 捕获并修复的平台缺陷
+
+1. **BUG-1 — 非采集器规则节点污染 `AssetManifest.rules`（`src/wallfacer/workspace/manifest.py`）**：`ConfigReconAgent` 新建的 `edr:*`、`iam:*`、`waf-*` 节点混入 `rules` 轴（`base=5` 对比 `inc=1`），导致空操作 `--incremental` 报 `pruned_nodes=4` / `is_empty=False`。修复：排除 `provenance != COLLECTOR` 且缺乏采集器来源元数据（`collected_at`、`collection_mode` 或 `detector="deterministic-collector"`）的节点，同时保留被 Agent 富化后的采集器节点（如 `waf-43-backend-nginx`）。
+2. **BUG-2 — 并行畸形 `review_ast_finding` 调用提前中断 `code-audit:batch-1`（`src/wallfacer/agentcore/harness.py`、`src/wallfacer/service/actions/graph_write_actions.py`）**：第 `64` 步并发发起 7 次 `start_line=None` 的 `review_ast_finding` 调用，按单次调用累计直接撞上 `consecutive_tool_errors=8` 上限并终止了 `7.43M`-token 批次。修复：改为按 LLM 步（step）累计连续可恢复错误（本步任一成功即清零），并在 `start_line` 为 `None` 时回退至 `sink_node.attributes["line"]`。
+3. **BUG-3 — 运行时不可达/已禁用结论被默认标为 `exploitable` / OpenVEX `affected`（`src/wallfacer/guardrails/finding_confidence.py`、`src/wallfacer/service/actions/session_finding_actions.py`、`src/wallfacer/agentcore/session_tools.py`）**：`obs:stateful:rcpt-8555e258b3f4d413` 与 `obs:stateful:rcpt-e8a0b9015bb19d3f` 的摘要明确说明模块禁用或外网不可达，却因默认 `verdict="confirmed"` 生成了 2 条误报 `exploitable` 链。修复：扩展 `is_refuted_text()` 识别无歧义的运行时缓解/不可达表述与后缀（并加负例确保 `"auth disabled"` / `"WAF disabled"` 仍为 `confirmed`），在 `action_record_stateful_finding` 中一并传入 `summary`，并强化 `verdict` Schema 提示。
+4. **BUG-4 — 单仓 `local_repo` 工作区泄露 `home/<user>/...` 路径前缀（`src/wallfacer/workspace/manager.py`、`src/wallfacer/guardrails/finding_confidence.py`）**：当 `repo_paths: []` 时，同级 `ControlLayer.CODE` 目录源未作为 `repo_paths` 传给 `semgrep`/`sarif` 采集器。修复 `_resolve_source_config()` 并在 `normalize_finding_path()` 中剥离 `/sources/code/`。复测 Dolibarr `sync_sources`：**`0` 条 `home/` 路径**（规范输出 `dolibarr/htdocs/...`）。

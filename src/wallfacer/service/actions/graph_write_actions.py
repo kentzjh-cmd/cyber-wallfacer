@@ -663,9 +663,16 @@ def action_review_ast_finding(
     if sink_file and not (_paths_match(rel_path, sink_file) or _paths_match(str(candidate), sink_file)):
         raise ToolInputError(f"file_path {rel_path!r} does not match target CODE_SINK '{sink_id}' file {sink_file!r}.")
     lines = _read_confined_text(candidate, str(args["file_path"]), max_file_bytes).splitlines()
+    raw_start_line = args.get("start_line")
+    if raw_start_line is None:
+        raw_sink_line = sink_node.attributes.get("line")
+        if raw_sink_line is not None:
+            raw_start_line = raw_sink_line
+    if raw_start_line is None:
+        raise ToolInputError(f"start_line must be an integer, got {args.get('start_line')!r}.")
     try:
-        start_line = int(args["start_line"])
-    except (KeyError, TypeError, ValueError) as exc:
+        start_line = int(raw_start_line)
+    except (TypeError, ValueError) as exc:
         raise ToolInputError(f"start_line must be an integer, got {args.get('start_line')!r}.") from exc
     if start_line < 1 or start_line > len(lines):
         raise ToolInputError(f"start_line {start_line} out of range (1..{len(lines)}) for {args['file_path']!r}.")
@@ -710,13 +717,18 @@ def action_review_ast_finding(
         updated_attrs["exploit_hypothesis"] = active_redactor.redact_mapping(raw_hyp)
     ev = Evidence(source="code-audit-review", location=f"{rel_path}:{start_line}", summary=f"[{verdict}] {reason}")
     updated_attrs["review_evidence"] = {"source": ev.source, "location": ev.location, "summary": ev.summary}
+    node_review_status = (
+        ReviewStatus.REFUTED
+        if verdict == "false_positive"
+        else (ReviewStatus.CONFIRMED if verdict == "confirmed" else ReviewStatus.UNREVIEWED)
+    )
     store.upsert_node(
         SecurityNode(
             node_id=sink_node.node_id, node_type=sink_node.node_type, layer=sink_node.layer,
             name=sink_node.name, attributes=updated_attrs, project_id=project_id,
             attr_owners={k: "agent" for k in AGENT_OWNED_ATTRIBUTES if k in updated_attrs},
             evidence=(ev, *ref_evidences), provenance=sink_node.provenance,
-            review_status=ReviewStatus.REFUTED if verdict == "false_positive" else ReviewStatus.CONFIRMED,
+            review_status=node_review_status,
         )
     )
     for edge in store.outgoing(sink_id, project_id=project_id):
@@ -737,6 +749,29 @@ def action_review_ast_finding(
                 evidence=(*edge.evidence, ev), origin=edge.origin, confidence=new_conf, project_id=project_id,
             )
         )
+        vuln_node = store.get_node(edge.target_id, project_id=project_id)
+        if vuln_node is not None and vuln_node.node_type == NodeType.VULNERABILITY and vuln_node.node_id.startswith("vuln:sink:"):
+            v_attrs = dict(vuln_node.attributes)
+            v_attrs.update(
+                {
+                    "review_status": verdict,
+                    "review_reason": reason,
+                    "false_positive": verdict == "false_positive",
+                    "suppressed": verdict == "false_positive",
+                }
+            )
+            store.upsert_node(
+                SecurityNode(
+                    node_id=vuln_node.node_id, node_type=vuln_node.node_type, layer=vuln_node.layer,
+                    name=vuln_node.name, attributes=v_attrs, project_id=project_id,
+                    attr_owners={
+                        **vuln_node.attr_owners,
+                        **{k: "agent" for k in ("review_status", "review_reason", "false_positive", "suppressed")},
+                    },
+                    evidence=(ev, *vuln_node.evidence), provenance=vuln_node.provenance,
+                    review_status=node_review_status,
+                )
+            )
     result: dict[str, Any] = {
         "sink_id": sink_id, "verdict": verdict, "false_positive": verdict == "false_positive",
         "confidence": target_conf, "evidence_refs": list(evidence_refs),

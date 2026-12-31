@@ -719,25 +719,21 @@ class LocalWorkspaceManager:
         if location and "://" not in location and not Path(location).is_absolute():
             location = str((root / location).resolve())
 
-        resolved_repos = [
-            str((root / repo).resolve()) if not Path(repo).is_absolute() else repo
-            for repo in workspace.repo_paths
-        ]
+        resolved_repos = [str((root / r).resolve()) if not Path(r).is_absolute() else r for r in workspace.repo_paths]
+        if not resolved_repos and source.layer == ControlLayer.CODE:
+            for o in workspace.sources:
+                if o.layer == ControlLayer.CODE and o.location and "://" not in o.location:
+                    cand = (root / o.location).resolve() if not Path(o.location).is_absolute() else Path(o.location)
+                    if cand.is_dir() and str(cand) not in resolved_repos:
+                        resolved_repos.append(str(cand))
         options = dict(source.options)
         if resolved_repos and "repo_paths" not in options:
             options["repo_paths"] = resolved_repos
         if workspace.crown_jewel_ids and "crown_jewel_ids" not in options:
             options["crown_jewel_ids"] = list(workspace.crown_jewel_ids)
-
         return DataSourceConfig(
-            source_id=source.source_id,
-            layer=source.layer,
-            provider=source.provider,
-            mode=source.mode,
-            location=location,
-            secret_env_keys=source.secret_env_keys,
-            status=source.status,
-            options=options,
+            source_id=source.source_id, layer=source.layer, provider=source.provider, mode=source.mode,
+            location=location, secret_env_keys=source.secret_env_keys, status=source.status, options=options,
         )
 
     def _save_manifest(self, workspace: WorkspaceConfig) -> None:

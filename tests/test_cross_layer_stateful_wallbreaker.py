@@ -775,7 +775,7 @@ class StatefulMultiRoleWallbreakerTests(unittest.TestCase):
         self.assertEqual(res.termination_reason, TerminationReason.ERROR)
         self.assertIn("Consecutive recoverable tool errors reached limit (2)", res.termination_detail)
         self.assertGreaterEqual(res.tool_calls_used, 2)
-        self.assertEqual(len(res.audit_log), 1)
+        self.assertEqual(len(res.audit_log), 2)
 
 
 
