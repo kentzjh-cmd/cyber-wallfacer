@@ -110,6 +110,10 @@ class ExplorationFSMConfig:
     wind_down_stalled_count: int = 2
     wind_down_window_steps: int = 3
     max_stalled_nudges_per_item: int = 2
+    half_read_grace_steps: int = 2
+    new_file_extension_steps: int = 2
+    max_item_extension_steps: int = 6
+    max_wind_down_delay_steps: int = 2
 
     def budget_for(self, intent_type: str) -> int:
         """Return the step tolerance for ``intent_type``."""
@@ -170,6 +174,10 @@ class ExplorationFSM:
         self._wind_down_recoveries: int = 0
         self._total_stalled_events: int = 0
         self._wind_down_steps_remaining: int = 0
+        self._partial_read_files: dict[str, int] = {}
+        self._item_opened_files: dict[str, set[str]] = {}
+        self._item_extension_used: dict[str, int] = {}
+        self._wind_down_delay_used: int = 0
 
     @property
     def state(self) -> ExplorationState:
@@ -231,6 +239,7 @@ class ExplorationFSM:
         step_results: Sequence[dict[str, Any]],
     ) -> FSMDirective:
         """Update deterministic signals for one executed step and return any directive."""
+        cfg = self._config
         active_id = self._scratchpad.active_id
         active_item = self._scratchpad.get_item(active_id) if active_id else None
         focused_id = (
@@ -256,6 +265,8 @@ class ExplorationFSM:
         successful_write = False
         had_exploration_call = False
         had_new_info = False
+        had_partial_read_result = False
+        step_extension_grant = 0
         for idx, (tool_name, args) in enumerate(step_calls):
             result = step_results[idx] if idx < len(step_results) else {}
             errored = bool(isinstance(result, dict) and result.get("error"))
@@ -268,13 +279,66 @@ class ExplorationFSM:
                     f"{tool_name}:"
                     f"{json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)}"
                 )
-                if sig not in self._seen_exploration_sigs:
+                is_new_sig = sig not in self._seen_exploration_sigs
+                if is_new_sig:
                     self._seen_exploration_sigs.add(sig)
                     had_new_info = True
                 count = self._item_call_sigs.get(sig, 0) + 1
                 self._item_call_sigs[sig] = count
                 if count >= 2:
                     self._same_item_dup_reads += 1
+
+                # Track partial reads & new call-chain file opens for bounded soft extensions.
+                if isinstance(result, dict) and tool_name == "read_code_context":
+                    raw_path = str(result.get("path") or args.get("path") or "").strip()
+                    norm_path = raw_path.replace("\\", "/").lstrip("./")
+                    start_line = int(result.get("start_line") or args.get("start_line") or 1)
+                    end_line = int(result.get("end_line") or 0)
+                    total_lines = int(result.get("total_lines") or 0)
+                    is_partial = bool(result.get("remaining_range")) or (
+                        total_lines > 0 and 0 < end_line < total_lines
+                    )
+                    if norm_path:
+                        was_partial = norm_path in self._partial_read_files
+                        if is_partial:
+                            self._partial_read_files[norm_path] = end_line
+                            had_partial_read_result = True
+                        elif total_lines > 0 and end_line >= total_lines:
+                            self._partial_read_files.pop(norm_path, None)
+                        if focused_id and is_new_sig and count == 1:
+                            opened = self._item_opened_files.setdefault(focused_id, set())
+                            if was_partial and start_line > 1:
+                                step_extension_grant = max(
+                                    step_extension_grant, cfg.half_read_grace_steps
+                                )
+                            elif norm_path not in opened:
+                                step_extension_grant = max(
+                                    step_extension_grant, cfg.new_file_extension_steps
+                                )
+                            opened.add(norm_path)
+                elif (
+                    isinstance(result, dict)
+                    and focused_id
+                    and is_new_sig
+                    and count == 1
+                    and tool_name in {"get_file_outline", "find_callers"}
+                ):
+                    raw_path = str(result.get("path") or args.get("path") or "").strip()
+                    norm_path = raw_path.replace("\\", "/").lstrip("./")
+                    if norm_path:
+                        opened = self._item_opened_files.setdefault(focused_id, set())
+                        if norm_path not in opened:
+                            opened.add(norm_path)
+                            step_extension_grant = max(
+                                step_extension_grant, cfg.new_file_extension_steps
+                            )
+
+        if focused_id and step_extension_grant > 0 and cfg.max_item_extension_steps > 0:
+            used_ext = self._item_extension_used.get(focused_id, 0)
+            if used_ext < cfg.max_item_extension_steps:
+                self._item_extension_used[focused_id] = min(
+                    cfg.max_item_extension_steps, used_ext + step_extension_grant
+                )
 
         if new_terminal or successful_write:
             self._steps_since_last_transition = 0
@@ -302,7 +366,6 @@ class ExplorationFSM:
             and not review_pending
         )
 
-        cfg = self._config
         # 1. Existing WIND_DOWN countdown (recoverable on real write-back while open items remain).
         if self._state == ExplorationState.WIND_DOWN:
             if all_done:
@@ -359,6 +422,23 @@ class ExplorationFSM:
             and open_count == 0
         )
         if idle_hit or no_info_hit or stalled_hit:
+            if (
+                idle_hit
+                and not no_info_hit
+                and not stalled_hit
+                and had_partial_read_result
+                and self._wind_down_delay_used < cfg.max_wind_down_delay_steps
+            ):
+                self._wind_down_delay_used += 1
+                remaining = cfg.max_wind_down_delay_steps - self._wind_down_delay_used
+                return FSMDirective(
+                    state=self._state,
+                    injection_text=(
+                        f"[FSM:HALF_READ_GRACE] Partial file read detected; granting bounded "
+                        f"continuation grace ({remaining} grace step(s) left before WIND_DOWN). "
+                        f"Read remaining lines and persist findings via record_* / update_plan."
+                    ),
+                )
             reason = (
                 "idle_limit"
                 if idle_hit
@@ -391,7 +471,11 @@ class ExplorationFSM:
         # 5. HYPOTHESIS_STALLED: too many steps or duplicate reads on one hypothesis.
         if focused_id and active_item is not None:
             steps_on_item = self._item_steps.get(focused_id, 0)
-            budget = cfg.budget_for(active_item.intent_type)
+            ext_used = min(
+                self._item_extension_used.get(focused_id, 0),
+                max(0, cfg.max_item_extension_steps),
+            )
+            budget = cfg.budget_for(active_item.intent_type) + ext_used
             dup_hit = self._same_item_dup_reads >= cfg.same_item_dup_read_threshold
             if steps_on_item >= budget or dup_hit:
                 nudges = self._stalled_nudges.get(focused_id, 0)
@@ -417,7 +501,6 @@ class ExplorationFSM:
                         1, cfg.stalled_force_switch_grace_steps
                     ):
                         return FSMDirective(state=ExplorationState.HYPOTHESIS_STALLED)
-                    self._stalled_nudges[focused_id] = nudges + 1
                     self._stalled_nudges[focused_id] = nudges + 1
                     self._total_stalled_events += 1
                     self._scratchpad.mark_blocked(

@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Prompt cache restructuring, balanced batching & FSM soft convergence (`v0.15.0` PR-1)** ([`src/wallfacer/deduction/code_audit_prompts.py`](src/wallfacer/deduction/code_audit_prompts.py), [`src/wallfacer/deduction/code_audit_helpers.py`](src/wallfacer/deduction/code_audit_helpers.py), [`src/wallfacer/agentcore/exploration_fsm.py`](src/wallfacer/agentcore/exploration_fsm.py)):
+  - Split the code-audit system prompt into `CODE_AUDIT_STATIC_PREFIX` -> `CODE_AUDIT_CACHE_BOUNDARY` -> domain-agnostic stack/scenario micro Check Cards -> playbooks, and ordered user-prompt JSON keys with shared workspace-invariant fields first.
+  - Stripped boilerplate source-root path segments in `_audit_domain_key`, split oversized domain clusters, complexity-balanced `_partition_audit_batches`, and added `compute_batch_budget` / `compute_batch_fsm_config`.
+  - Added bounded `ExplorationFSM` half-read continuation grace (`half_read_grace_steps=2`, `max_wind_down_delay_steps=2`) and new call-chain file extensions hard-capped at `max_item_extension_steps=6`, with zero extension for duplicate reads.
+- **Zero-token static topology warmup & Top-K mandatory review queue (`v0.15.0` PR-2)** ([`src/wallfacer/deduction/topology_warmup.py`](src/wallfacer/deduction/topology_warmup.py), [`src/wallfacer/deduction/code_audit.py`](src/wallfacer/deduction/code_audit.py)):
+  - Extracted high fan-in base classes/filters/middleware (`>= 3` referencing files), multi-framework route & query/path parameter specs (JAX-RS with `web.xml`/`@ApplicationPath` prefixing, Spring, Python, Express/JS, Go), and a strictly bounded `mandatory_review_queue` (`<= 5` items) at 0 LLM tokens.
+- **Stage 3 deterministic Canary full-response differential verifier (`v0.15.0` PR-3)** ([`src/wallfacer/sandbox/canary_verifier.py`](src/wallfacer/sandbox/canary_verifier.py), [`src/wallfacer/deduction/agent_engine.py`](src/wallfacer/deduction/agent_engine.py)):
+  - Added a zero-LLM verifier hard-capped at `MAX_CANARY_VERIFIER_REQUESTS = 40` combining full-response (body + headers) canary substring scanning and low-noise parameter domain confusion probing, persisted via `action_record_stateful_finding`.
+- **Teedy `v1.12` live-fire regression summary** (`docs/RED_VS_BLUE_BENCHMARK.md`, `docs/zh/RED_VS_BLUE_BENCHMARK.md`): recorded run `20261231T040147Z-0a4a4b` (`code-audit:batch-1` `1,022s -> 181s`, wall-clock `29m33s -> 6m30s`, full `BaseResource.java:1-125` read, `23` HTTP receipts) and live zero-LLM Canary replay (`32` requests, `2/2` TPs `vuln-0001` & `vuln-0002`, `0` FPs).
+
+### Fixed
+- **Dry-run & live-fire hardening (`topology_warmup.py`, `canary_verifier.py`, `exploration_fsm.py`)**:
+  - Guarded `_clean_ref_tokens` trailing-dot `IndexError`, disambiguated duplicate class names across Maven/multi-module layouts via `_top_module()` (before `src/`), and added `web.xml` / `@ApplicationPath` mount-prefix detection.
+  - Added `low_priv` account fallback when a test profile fails login (`403`), prioritized title word tokens over description strings in passive canary discovery, and masked `[REDACTED*]` placeholders during substring matching to eliminate redaction self-match false positives.
+  - Removed a duplicate `_stalled_nudges` assignment in `ExplorationFSM.observe_step`.
+
 ## [0.14.1] - 2026-12-31
 
 ### Added

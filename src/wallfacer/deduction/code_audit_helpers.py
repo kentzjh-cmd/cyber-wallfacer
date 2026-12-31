@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from wallfacer.agentcore import AgentBudget
 from wallfacer.agentcore import code_tools as code_tool_helpers
+from wallfacer.agentcore.exploration_fsm import CODE_AUDIT_FSM_CONFIG, ExplorationFSMConfig
+from wallfacer.deduction.code_audit_prompts import CODE_AUDIT_STATIC_PREFIX
 from wallfacer.deduction.policies import evaluate_edr_posture
 from wallfacer.graph import GraphStore
 from wallfacer.graph.attributes import is_active_sink, is_stale_snapshot, is_suppressed
@@ -63,33 +68,24 @@ _NON_AUDIT_SOURCE_RE = re.compile(
     re.IGNORECASE,
 )
 
-_CODE_AUDIT_SYSTEM_PROMPT = (
-    "You are Cyber Wallfacer's blue-team white-box source-code auditor. "
-    "Use list_workspace_files, get_file_outline, search_code, find_callers, and read_code_context "
-    "to trace prioritized entrypoints across functions and files into dangerous sinks "
-    "(SQLi, SSRF, CMD_INJECTION, PATH_TRAVERSAL, CODE_EXEC, SSTI, IDOR, AUTH_BYPASS). "
-    "Symmetry-violation audit (domain-agnostic): first infer this project's own security "
-    "conventions (auth middleware, ownership/tenant checks, state-transition guards), then "
-    "compare sibling entrypoints touching the same shared resource or state (web, API, batch, "
-    "export, legacy/proxy bypass routes) to find exceptions that omit or short-circuit those "
-    "guards (record as IDOR or AUTH_BYPASS, and include an actionable exploit_hypothesis with "
-    "auth barrier and next-hop vector so Stage 3 can prioritize lowest-resistance chains). "
-    "Write-back contract: read_code_context is the ONLY way to unlock a write. A search_code hit "
-    "does NOT count as having read those lines. Before record_code_finding or "
-    "review_ast_finding you MUST read the exact lines you are about to cite, and pass "
-    "evidence_refs as 'path:start-end' entries covering that range; refs that were not read, do "
-    "not exist, or fall outside the file are rejected. "
-    "INCREMENTAL CHECKPOINTING: Call record_code_finding as soon as you confirm a concrete "
-    "vulnerability with read source evidence—do not accumulate 30+ read steps before recording "
-    "your first finding. Persisted findings act as durable memory even if earlier tool outputs "
-    "are compacted. Use record_code_finding for new sinks "
-    "(verified file_path, line range, optional call_chain and exploit_hypothesis) and "
-    "review_ast_finding to confirm or suppress noisy static AST/SARIF candidates. If a target "
-    "cannot be verified from source you actually read, report it in your final answer instead of "
-    "writing a finding. "
-    "PLAN PROTOCOL: Before reading files, call update_plan to declare active_id + intent_type. "
-    "Mark confirmed/dead_end only with a non-empty evidence_ref. Every 6-8 read steps, persist "
-    "confirmed findings via record_* instead of batching all writes at the end."
+_CODE_AUDIT_SYSTEM_PROMPT = CODE_AUDIT_STATIC_PREFIX
+
+_DOMAIN_BOILERPLATE_SEGMENTS = frozenset(
+    {
+        "src",
+        "main",
+        "java",
+        "kotlin",
+        "resources",
+        "app",
+        "pkg",
+        "internal",
+        "lib",
+        "com",
+        "org",
+        "io",
+        "net",
+    }
 )
 
 
@@ -235,7 +231,47 @@ def _resource_group_key(target: dict[str, Any]) -> str:
     return f"other:{target.get('kind', 'unknown')}"
 
 
-def _audit_domain_key(target: dict[str, Any]) -> str:
+def _target_complexity_weight(target: Mapping[str, Any]) -> int:
+    """Estimate relative audit cost of one target for balanced sharding and budget scaling."""
+    kind = str(target.get("kind") or "")
+    if kind == "high_risk_dir":
+        files = target.get("uninstrumented_files")
+        extra = len(files) if isinstance(files, (list, tuple)) else 0
+        return 3 + min(extra, 5)
+    if kind == "config_handoff":
+        return 3
+    if kind == "endpoint":
+        return 3 if int(target.get("risk_score") or 0) >= 70 else 2
+    if kind == "changed_file":
+        return 2
+    return 1
+
+
+def compute_batch_budget(
+    base_budget: AgentBudget,
+    batch_targets: Sequence[Mapping[str, Any]],
+) -> AgentBudget:
+    """Mildly scale ``max_steps`` by batch complexity while honoring ``base_budget`` ceiling."""
+    if not batch_targets:
+        return base_budget
+    complexity = sum(_target_complexity_weight(t) for t in batch_targets)
+    floor = min(base_budget.max_steps, 40)
+    scaled = min(base_budget.max_steps, max(floor, 24 + complexity * 4))
+    if scaled == base_budget.max_steps:
+        return base_budget
+    return replace(base_budget, max_steps=scaled)
+
+
+def compute_batch_fsm_config(
+    batch_targets: Sequence[Mapping[str, Any]],
+) -> ExplorationFSMConfig:
+    """Mildly scale FSM idle wind-down tolerance by batch complexity within ``[18, 32]``."""
+    complexity = sum(_target_complexity_weight(t) for t in batch_targets)
+    idle_steps = min(32, max(18, 16 + complexity // 2))
+    return replace(CODE_AUDIT_FSM_CONFIG, wind_down_idle_steps=idle_steps)
+
+
+def _audit_domain_key(target: Mapping[str, Any]) -> str:
     """Group audit targets by business/module domain so parallel batches stay disjoint."""
     kind = str(target.get("kind") or "")
     if kind == "config_handoff":
@@ -254,11 +290,16 @@ def _audit_domain_key(target: dict[str, Any]) -> str:
         if raw:
             norm = _normalize_target(raw)
             parts = [p for p in norm.split("/") if p]
+            meaningful = [p for p in parts if p.lower() not in _DOMAIN_BOILERPLATE_SEGMENTS]
+            if len(meaningful) >= 2:
+                return f"mod:{'/'.join(meaningful[-2:]).lower()}"
+            if meaningful:
+                return f"mod:{meaningful[0].lower()}"
             if len(parts) >= 2:
                 return f"mod:{'/'.join(parts[:2]).lower()}"
             if parts:
                 return f"mod:{parts[0].lower()}"
-    return _resource_group_key(target)
+    return _resource_group_key(dict(target))
 
 
 def _partition_audit_batches(
@@ -280,17 +321,49 @@ def _partition_audit_batches(
             grouped_domains: dict[str, list[dict[str, Any]]] = {}
             for target in targets:
                 grouped_domains.setdefault(_audit_domain_key(target), []).append(target)
-            # Greedy load-balancing of domain clusters across worker buckets.
+
+            # Split oversized domain clusters so one cluster never collapses into batch-1.
+            max_cluster_len = max(2, math.ceil(len(targets) / desired_batches))
+            split_clusters: list[list[dict[str, Any]]] = []
+            for grp in grouped_domains.values():
+                if len(grp) <= max_cluster_len:
+                    split_clusters.append(grp)
+                    continue
+                by_file: dict[str, list[dict[str, Any]]] = {}
+                for item in grp:
+                    fkey = str(item.get("file") or item.get("directory") or item.get("target_id") or "")
+                    by_file.setdefault(fkey, []).append(item)
+                if len(by_file) > 1:
+                    for sub in by_file.values():
+                        if len(sub) <= max_cluster_len:
+                            split_clusters.append(sub)
+                        else:
+                            for i in range(0, len(sub), max_cluster_len):
+                                split_clusters.append(sub[i : i + max_cluster_len])
+                else:
+                    for i in range(0, len(grp), max_cluster_len):
+                        split_clusters.append(grp[i : i + max_cluster_len])
+
+            # Greedy load-balancing by complexity weight (tie-broken by item count).
             clusters = sorted(
-                grouped_domains.values(),
-                key=lambda grp: (-len(grp), -max(int(x.get("risk_score") or 0) for x in grp)),
+                split_clusters,
+                key=lambda grp: (
+                    -sum(_target_complexity_weight(x) for x in grp),
+                    -len(grp),
+                    -max(int(x.get("risk_score") or 0) for x in grp),
+                ),
             )
             buckets: list[list[dict[str, Any]]] = [[] for _ in range(desired_batches)]
+            bucket_weights = [0] * desired_batches
             for cluster in clusters:
-                target_bucket = min(buckets, key=len)
-                target_bucket.extend(cluster)
+                best_idx = min(
+                    range(desired_batches),
+                    key=lambda idx: (bucket_weights[idx], len(buckets[idx]), idx),
+                )
+                buckets[best_idx].extend(cluster)
+                bucket_weights[best_idx] += sum(_target_complexity_weight(x) for x in cluster)
             non_empty = [b for b in buckets if b]
-            # If all targets shared one coarse domain key, fall back to round-robin striping.
+            # If all targets still collapsed into one bucket, fall back to round-robin striping.
             if len(non_empty) == 1 and len(targets) >= 4:
                 striped: list[list[dict[str, Any]]] = [[] for _ in range(desired_batches)]
                 for idx, item in enumerate(targets):
@@ -650,5 +723,8 @@ __all__ = [
     "_parent_rel",
     "_partition_audit_batches",
     "_resource_group_key",
+    "_target_complexity_weight",
+    "compute_batch_budget",
+    "compute_batch_fsm_config",
     "resolve_workspace_code_roots",
 ]

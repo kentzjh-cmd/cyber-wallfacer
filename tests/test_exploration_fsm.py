@@ -649,5 +649,103 @@ class TestHarnessFSMIntegration(unittest.TestCase):
         self.assertIn("WIND_DOWN active", str(refused[0].result_summary))
 
 
+class TestSoftConvergenceAndExtensions(unittest.TestCase):
+    def test_partial_read_grants_bounded_wind_down_grace(self) -> None:
+        pad = AgentScratchpad()
+        pad.replace(
+            [PlanItem(item_id="H1", intent_type="auth_bypass", title="Read base", status="in_progress")],
+            active_id="H1",
+        )
+        cfg = ExplorationFSMConfig(
+            wind_down_idle_steps=2,
+            no_new_info_wind_down_steps=20,
+            max_wind_down_delay_steps=2,
+            checkpoint_idle_steps=0,
+        )
+        fsm = ExplorationFSM(pad, config=cfg)
+
+        # Step 1: partial read (idle=1)
+        d1 = fsm.observe_step(
+            1,
+            [("read_code_context", {"path": "Base.java", "start_line": 1, "end_line": 80})],
+            [{"path": "Base.java", "start_line": 1, "end_line": 80, "total_lines": 200, "remaining_range": "81-200"}],
+        )
+        self.assertEqual(d1.state, ExplorationState.EXPLORING)
+
+        # Step 2: idle_hit triggers grace #1 instead of immediate WIND_DOWN
+        d2 = fsm.observe_step(
+            2,
+            [("read_code_context", {"path": "Base.java", "start_line": 81, "end_line": 160})],
+            [{"path": "Base.java", "start_line": 81, "end_line": 160, "total_lines": 200, "remaining_range": "161-200"}],
+        )
+        self.assertEqual(d2.state, ExplorationState.EXPLORING)
+        self.assertIn("[FSM:HALF_READ_GRACE]", d2.injection_text)
+
+        # Step 3: grace #2 (hard cap hit after this)
+        d3 = fsm.observe_step(
+            3,
+            [("read_code_context", {"path": "Base.java", "start_line": 161, "end_line": 200})],
+            [{"path": "Base.java", "start_line": 161, "end_line": 200, "total_lines": 200}],
+        )
+        self.assertEqual(d3.state, ExplorationState.WIND_DOWN)
+        self.assertIn("[FSM:WIND_DOWN]", d3.injection_text)
+
+    def test_new_file_extensions_hard_capped_at_six(self) -> None:
+        pad = AgentScratchpad()
+        pad.replace(
+            [PlanItem(item_id="H1", intent_type="auth_bypass", title="Trace chain", status="in_progress")],
+            active_id="H1",
+        )
+        cfg = ExplorationFSMConfig(
+            intent_step_budgets=(("auth_bypass", 4),),
+            new_file_extension_steps=2,
+            max_item_extension_steps=6,
+            wind_down_idle_steps=50,
+            no_new_info_wind_down_steps=50,
+            checkpoint_idle_steps=0,
+        )
+        fsm = ExplorationFSM(pad, config=cfg)
+
+        # Open 6 distinct new files; extension must cap at 6 (effective budget = 4 + 6 = 10)
+        for step in range(1, 10):
+            fname = f"File{step}.java"
+            d = fsm.observe_step(
+                step,
+                [("read_code_context", {"path": fname, "start_line": 1, "end_line": 40})],
+                [{"path": fname, "start_line": 1, "end_line": 40, "total_lines": 40}],
+            )
+            self.assertEqual(d.state, ExplorationState.EXPLORING, f"Unexpected stall at step {step}")
+
+        d10 = fsm.observe_step(
+            10,
+            [("read_code_context", {"path": "File10.java", "start_line": 1, "end_line": 40})],
+            [{"path": "File10.java", "start_line": 1, "end_line": 40, "total_lines": 40}],
+        )
+        self.assertEqual(d10.state, ExplorationState.HYPOTHESIS_STALLED)
+        self.assertIn("[FSM:STALLED]", d10.injection_text)
+
+    def test_duplicate_reads_receive_zero_extension(self) -> None:
+        pad = AgentScratchpad()
+        pad.replace(
+            [PlanItem(item_id="H1", intent_type="other", title="Spin", status="in_progress")],
+            active_id="H1",
+        )
+        cfg = ExplorationFSMConfig(
+            intent_step_budgets=(("other", 5),),
+            same_item_dup_read_threshold=2,
+            wind_down_idle_steps=50,
+            no_new_info_wind_down_steps=50,
+            checkpoint_idle_steps=0,
+        )
+        fsm = ExplorationFSM(pad, config=cfg)
+        args = {"path": "Same.java", "start_line": 1, "end_line": 20}
+        res = {"path": "Same.java", "start_line": 1, "end_line": 20, "total_lines": 20}
+        fsm.observe_step(1, [("read_code_context", args)], [res])
+        fsm.observe_step(2, [("read_code_context", args)], [res])
+        d3 = fsm.observe_step(3, [("read_code_context", args)], [res])
+        self.assertEqual(d3.state, ExplorationState.HYPOTHESIS_STALLED)
+        self.assertIn("[FSM:STALLED]", d3.injection_text)
+
+
 if __name__ == "__main__":
     unittest.main()
