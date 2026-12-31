@@ -1,6 +1,6 @@
 # Contributing to Cyber Wallfacer
 
-We welcome contributions aligned with Cyber Wallfacer's blue-team-first architecture and safety rules in [AGENTS.md](./AGENTS.md).
+We welcome contributions aligned with Cyber Wallfacer's blue-team-first architecture and safety rules in [AGENTS.md](./AGENTS.md). Participation is governed by the [Code of Conduct](./CODE_OF_CONDUCT.md), including its dual-use and research-specific responsibilities.
 
 ---
 

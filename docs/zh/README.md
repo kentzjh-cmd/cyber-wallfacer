@@ -303,7 +303,7 @@ PYTHONPATH=src python3 -m wallfacer.cli run \
 
 * [系统架构 (ARCHITECTURE.md)](ARCHITECTURE.md) · [输入规范 (INPUT_SPEC.md)](INPUT_SPEC.md) · [定量基准 (BENCHMARK.md)](BENCHMARK.md)
 * [Dolibarr 24.0.4 报告](DOLIBARR_LAB_REPORT.md) · [Java 靶场报告](JAVA_LAB_REPORT.md) · [Memos 云试点](MEMOS_CLOUD_PILOT_REPORT.md) · [Gogs 报告](GOGS_LAB_REPORT.md) · [SearXNG 报告](SEARXNG_LAB_REPORT.md) · [N7 实弹与 Stage 6](N7_LIVEFIRE_REPORT.md) · [Antigravity (`agy`) 实测报告](AGY_RANGE_E2E_REPORT.md)
-* [AI Agent 技能 (SKILL.md)](../../skills/wallfacer/SKILL.md) · [采集技能](../../skills/wallfacer-collect/SKILL.md) · [贡献指南](../../CONTRIBUTING.md) · [安全策略](../../SECURITY.md) · [更新日志](../../CHANGELOG.md)
+* [AI Agent 技能 (SKILL.md)](../../skills/wallfacer/SKILL.md) · [采集技能](../../skills/wallfacer-collect/SKILL.md) · [贡献指南](../../CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md) · [安全策略](../../SECURITY.md) · [更新日志](../../CHANGELOG.md)
 
 <details>
 <summary>工程与治理文档</summary>
