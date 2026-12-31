@@ -47,6 +47,7 @@ _ENGLISH_DOCUMENTS = (
     "docs/MEMOS_CLOUD_PILOT_REPORT.md",
     "docs/N7_LIVEFIRE_REPORT.md",
     "docs/PRD.md",
+    "docs/RED_VS_BLUE_BENCHMARK.md",
     "docs/RETROSPECTIVE.md",
     "docs/SANDBOX_PLAN.md",
     "docs/SEARXNG_LAB_REPORT.md",
