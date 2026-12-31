@@ -193,6 +193,8 @@ wallfacer skill validate /path/to/workspace/.wallfacer/skills
 
 完整的 Frontmatter 规范、`core`/`contextual` 缓存边界隔离与确定性触发器说明见 [skills/wallfacer/references/custom-skill-authoring.md](../../skills/wallfacer/references/custom-skill-authoring.md)。
 
+> 注：当前运行时自动注入已接通 `code_audit` 与 `stage3_verify`；`recon` 与 `closure` 契约槽位已注册并支持离线校验，将在后续版本接入运行时注入。
+
 ### 自带大模型（BYOK LLM）与 `ModelPool` 容灾切换
 
 可选的 LLM 增强模式（`--use-llm`、`--recon-config`、`--audit-code`）支持任意 **OpenAI 兼容接口**（OpenAI、OpenRouter、DeepSeek、MiniMax、GLM、Anthropic 兼容网关或本地 Ollama/vLLM），内置 `ModelPool` 主备容灾切换：
