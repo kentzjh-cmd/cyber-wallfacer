@@ -228,6 +228,8 @@ class PackagingContractTests(unittest.TestCase):
         self.assertEqual(plugin["version"], expected_version)
         self.assertEqual(server["version"], expected_version)
         self.assertEqual(server["packages"][0]["version"], expected_version)
+        self.assertLessEqual(len(server["description"]), 100)
+        self.assertIn(f"mcp-name: {server['name']}", _README.read_text(encoding="utf-8"))
         for skill_rel in plugin["skills"]:
             self.assertTrue((_REPO_ROOT / skill_rel / "SKILL.md").is_file(), skill_rel)
         self.assertIn("wallfacer", mcp_cfg["mcpServers"])

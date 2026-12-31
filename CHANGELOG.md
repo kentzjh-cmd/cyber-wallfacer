@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-31
+
+### Added
+- **Ecosystem MCP compatibility, 10-client skill targets, and plugin manifests (PR #236)**:
+  - Added MCP protocol version negotiation (`2024-11-05`, `2025-03-26`, `2025-06-18`) and empty-list fallbacks for `resources/list` and `prompts/list` in `src/wallfacer/cli/mcp/protocol.py`.
+  - Expanded `wallfacer skill install --target` with `mcode`, `zcode`, `pi`, `opencode`, and `kimi`, and documented CLI fallback and `>= 180000` ms timeout guidance in `SKILL.md`.
+  - Added `.claude-plugin/plugin.json`, `.mcp.json`, and Official MCP Registry `server.json` manifests aligned with `pyproject.toml`.
+
 ### Fixed
+- **Official MCP Registry publication metadata**: shortened `server.json` description to `<= 100` characters, added the `<!-- mcp-name: io.github.kentzjh-cmd/cyber-wallfacer -->` PyPI ownership marker to `README.md` (and `docs/zh/README.md`), and guarded both in `tests/test_n2_packaging_quickstart.py`.
 - **Live-fire hardening from Dolibarr 24.0.4 & Teedy `v1.12` (`v0.14.0` cold-start runs)**:
   - **Incremental `AssetManifest.rules` drift (`workspace/manifest.py`)**: excluded non-collector rule/policy nodes (`edr:*`, `iam:*`, `waf-*`, `cfg:*`) created by `ConfigReconAgent` while preserving collector-originated nodes enriched by agents (`collected_at`/`collection_mode`/`detector="deterministic-collector"`), restoring `is_empty=True` on no-op `--incremental` runs across both ranges (`1 == 1` on Dolibarr, `707 == 707` on Teedy).
   - **Per-step tool-error counter & `review_ast_finding` `start_line` fallback (`agentcore/harness.py`, `service/actions/graph_write_actions.py`)**: counted `consecutive_tool_errors` per LLM step instead of per parallel call so malformed bursts allow recovery instead of aborting long batches, and fell back to `sink_node.attributes["line"]` when `start_line` is `None`.

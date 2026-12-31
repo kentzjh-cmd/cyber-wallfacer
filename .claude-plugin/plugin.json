@@ -1,6 +1,6 @@
 {
   "name": "cyber-wallfacer",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "description": "Blue-team-first, white-box AI security agent for reverse attack-chain deduction, multi-layer verification, and risk closure.",
   "author": {
     "name": "kentzjh-cmd",
