@@ -8,7 +8,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -380,6 +380,7 @@ def save_run_audit(
     composed_chains: Sequence[Any] | None = None,
     nodes: Sequence[Any] | None = None,
     asset_manifest: Any | None = None,
+    active_skills: Sequence[Mapping[str, Any]] | None = None,
 ) -> Path:
     """Persist redacted ``summary.json``, ``chains.json``, ``audit_log.json``, ``report.sarif.json``, and ``report.md``."""
     from wallfacer.cli.render import render_report
@@ -482,6 +483,8 @@ def save_run_audit(
     }
     if fsm_map:
         summary_raw["fsm_transitions"] = fsm_map
+    if active_skills:
+        summary_raw["active_skills"] = [dict(s) for s in active_skills]
     summary_payload = redactor.redact_mapping(summary_raw)
     chains_raw: dict[str, Any] = {"run_id": effective_run_id, "chains": [serialize_chain(c) for c in chains]}
     if serialized_compositions:

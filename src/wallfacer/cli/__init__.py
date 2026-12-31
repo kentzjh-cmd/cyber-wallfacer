@@ -48,7 +48,7 @@ CLI_COMMANDS: tuple[CommandSpec, ...] = (
         "Check Python runtime, optional scanners, LLM/env key presence, and workspace readiness",
     ),
     CommandSpec("mcp", "Run zero-dependency stdio JSON-RPC 2.0 MCP server for external Coding Agents"),
-    CommandSpec("skill", "Show or install the packaged Coding-Agent SKILL.md playbook", ("show", "install")),
+    CommandSpec("skill", "Show, install, list, or validate Cyber Wallfacer skills", ("show", "install", "list", "validate")),
     CommandSpec("auth-matrix", "Run read-only multi-role HTTP RBAC/IDOR matrix against an isolated target"),
     CommandSpec("export", "Export persisted run artifacts as SARIF 2.1.0, OpenVEX, or RiskDelta Markdown"),
 )

@@ -41,6 +41,7 @@ from wallfacer.deduction.code_audit_helpers import (
 from wallfacer.deduction.code_audit_prompts import (
     build_code_audit_user_prompt,
     compose_code_audit_system_prompt,
+    derive_code_audit_triggers,
 )
 from wallfacer.deduction.finding_critic import FindingCritic
 from wallfacer.deduction.policies import is_blocking_edr_policy
@@ -70,7 +71,7 @@ from wallfacer.models import (
     SecurityNode,
 )
 from wallfacer.paths import asset_fingerprint
-from wallfacer.playbooks import select_code_audit_playbooks
+from wallfacer.playbooks import detect_target_languages, select_stage_skills
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +94,7 @@ class CodeAuditReport:
     skip_reason: str = ""
     skipped_batches: tuple[str, ...] = ()
     route_params: tuple[RouteParamSpec, ...] = ()
+    active_skills: tuple[dict[str, Any], ...] = ()
 
 
 DEFAULT_CODE_AUDIT_BUDGET = AgentBudget(
@@ -238,6 +240,7 @@ class CodeAuditAgent:
         agent_runs: dict[str, AgentRunResult] = {}
         batch_errors: dict[str, str] = {}
         skipped_batches: list[str] = []
+        active_skills_map: dict[tuple[str, str, str], dict[str, Any]] = {}
         prior_batch_fps = {
             str(k): str(v) for k, v in (completed_batch_fingerprints or {}).items() if str(v)
         }
@@ -425,9 +428,13 @@ class CodeAuditAgent:
                     topology_hint=topology_hint,
                     mandatory_review_queue=[mq.to_dict() for mq in batch_mandatory],
                 )
-                playbooks = select_code_audit_playbooks(
-                    batch_targets, use_playbooks=self.use_playbooks
+                playbooks, skill_recs = select_stage_skills(
+                    "code_audit", languages=detect_target_languages(batch_targets),
+                    triggers=derive_code_audit_triggers(batch_targets, topology_warmup=topology_warmup, has_multi_role_auth=self.http_session is not None),
+                    workspace_root=self.workspace_root, use_playbooks=self.use_playbooks,
                 )
+                for rec in skill_recs:
+                    active_skills_map.setdefault((rec.name, rec.stage, rec.source), rec.to_dict())
                 system_prompt = compose_code_audit_system_prompt(batch_targets, playbooks)
 
                 def _emit_step(payload: dict[str, Any], bk: str = batch_key) -> None:
@@ -571,6 +578,7 @@ class CodeAuditAgent:
             stale_sink_count=stale_sink_count, audited_targets=audited_targets,
             target_counts=target_counts, llm_skipped=llm_skipped, skip_reason=skip_reason,
             skipped_batches=tuple(skipped_batches), route_params=route_params,
+            active_skills=tuple(active_skills_map.values()),
         )
 
     def _record_batch_exploration(

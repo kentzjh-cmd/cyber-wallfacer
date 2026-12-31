@@ -42,6 +42,7 @@ from wallfacer.models import (
     VerificationTask,
     VerificationTaskKind,
 )
+from wallfacer.playbooks import PLAYBOOK_ENV_VAR
 from wallfacer.sandbox import (
     LiveHttpSandbox,
     LiveProbe,
@@ -678,24 +679,70 @@ def _evaluate_orchestration_case(case: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _normalize_skills_mode(skills_mode: str) -> tuple[str, str]:
+    """Return ``(display_mode, env_value)`` for ``WALLFACER_PLAYBOOKS`` scoping."""
+    raw = skills_mode.strip()
+    low = raw.lower()
+    if not low or low == "all":
+        return "all", "all"
+    if low in {"off", "none", "0", "false"}:
+        return "off", "none"
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    if not parts:
+        return "all", "all"
+    normalized = ",".join(parts)
+    return normalized, normalized
+
+
+def compute_skill_uplift_delta(
+    with_skills: dict[str, Any],
+    without_skills: dict[str, Any],
+) -> dict[str, Any]:
+    """Compute Recall/Precision/FPR/Steps deltas comparing skills ON vs. OFF."""
+    on_s = dict(with_skills.get("summary") or {})
+    off_s = dict(without_skills.get("summary") or {})
+    return {
+        "skills_mode": str(with_skills.get("skills_mode") or "all"),
+        "recall_delta": round(float(on_s.get("recall", 0.0)) - float(off_s.get("recall", 0.0)), 4),
+        "precision_delta": round(
+            float(on_s.get("precision", 0.0)) - float(off_s.get("precision", 0.0)), 4
+        ),
+        "fpr_delta": round(float(on_s.get("fpr", 0.0)) - float(off_s.get("fpr", 0.0)), 4),
+        "steps_delta": int(on_s.get("agent_turns", 0)) - int(off_s.get("agent_turns", 0)),
+        "total_tokens_delta": int(on_s.get("total_tokens", 0)) - int(off_s.get("total_tokens", 0)),
+        "passed_cases_delta": int(on_s.get("passed_cases", 0)) - int(off_s.get("passed_cases", 0)),
+    }
+
+
 def run_suite(
     suite_path: Path,
     *,
     llm_client: LLMClient | None = None,
     llm_model: str = "",
+    skills_mode: str = "all",
 ) -> dict[str, Any]:
     """Execute all cases in ``suite_path`` and return structured metrics."""
+    display_mode, env_value = _normalize_skills_mode(skills_mode)
     raw = json.loads(suite_path.read_text(encoding="utf-8"))
     suite_id = str(raw.get("suite_id") or suite_path.stem)
     cases = list(raw.get("cases") or [])
     results: list[dict[str, Any]] = []
-    with _LocalEvalStubServer() as stub_server:
-        for case in cases:
-            if str(case.get("category") or "") in _ORCHESTRATION_CATEGORIES:
-                results.append(_evaluate_orchestration_case(case))
-            else:
-                results.append(_evaluate_case(case, stub_server, llm_client=llm_client))
+    prev_env = os.environ.get(PLAYBOOK_ENV_VAR)
+    os.environ[PLAYBOOK_ENV_VAR] = env_value
+    try:
+        with _LocalEvalStubServer() as stub_server:
+            for case in cases:
+                if str(case.get("category") or "") in _ORCHESTRATION_CATEGORIES:
+                    results.append(_evaluate_orchestration_case(case))
+                else:
+                    results.append(_evaluate_case(case, stub_server, llm_client=llm_client))
+    finally:
+        if prev_env is None:
+            os.environ.pop(PLAYBOOK_ENV_VAR, None)
+        else:
+            os.environ[PLAYBOOK_ENV_VAR] = prev_env
     report = _aggregate_metrics(suite_id, results)
+    report["skills_mode"] = display_mode
     if llm_model:
         report["llm_model"] = llm_model
     return report
@@ -763,6 +810,7 @@ def _render_markdown(report: dict[str, Any], diff_info: dict[str, Any] | None = 
         f"| Unexecuted Probes | {s['unexecuted_probes']} |",
         f"| Tokens (prompt / completion / total) | {s['prompt_tokens']} / {s['completion_tokens']} / {s['total_tokens']} |",
         f"| Latency (total / P50 / P95 ms) | {s['elapsed_ms_total']} / {s['elapsed_ms_p50']} / {s['elapsed_ms_p95']} |",
+        f"| Skills Mode | `{report.get('skills_mode', 'all')}` |",
         "",
         "## Category Breakdown",
         "",
@@ -791,6 +839,18 @@ def _render_markdown(report: dict[str, Any], diff_info: dict[str, Any] | None = 
         )
         if diff_info["regressions"]:
             lines.append(f"- Regressions: `{diff_info['regressions']}`")
+    uplift = report.get("skill_uplift_delta")
+    if isinstance(uplift, dict):
+        lines.extend(
+            [
+                "",
+                "## Skill Uplift Delta",
+                "",
+                f"- Mode vs. `off`: `{uplift.get('skills_mode', 'all')}`",
+                f"- Recall / Precision / FPR Delta: `{uplift['recall_delta']:+.4f}` / `{uplift['precision_delta']:+.4f}` / `{uplift['fpr_delta']:+.4f}`",
+                f"- Steps / Tokens / Passed Delta: `{uplift['steps_delta']:+d}` / `{uplift['total_tokens_delta']:+d}` / `{uplift['passed_cases_delta']:+d}`",
+            ]
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -829,6 +889,16 @@ def main(argv: list[str] | None = None) -> int:
         default=".env.local",
         help="Optional dotenv file for LLM credentials (default: .env.local).",
     )
+    parser.add_argument(
+        "--skills-mode",
+        default="all",
+        help="Pluggable skill selector: 'all', 'off', or comma-separated skill names (default: all).",
+    )
+    parser.add_argument(
+        "--ablate-skills",
+        action="store_true",
+        help="Run an additional skills=off baseline pass and report Skill Uplift Delta.",
+    )
     args = parser.parse_args(argv)
 
     llm_client: LLMClient | None = None
@@ -845,7 +915,21 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     try:
-        report = run_suite(Path(args.suite), llm_client=llm_client, llm_model=llm_model)
+        report = run_suite(
+            Path(args.suite),
+            llm_client=llm_client,
+            llm_model=llm_model,
+            skills_mode=args.skills_mode,
+        )
+        if args.ablate_skills:
+            baseline_off = run_suite(
+                Path(args.suite),
+                llm_client=llm_client,
+                llm_model=llm_model,
+                skills_mode="off",
+            )
+            report["ablation_off_summary"] = dict(baseline_off["summary"])
+            report["skill_uplift_delta"] = compute_skill_uplift_delta(report, baseline_off)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"Error: cannot run eval suite: {exc}", file=sys.stderr)
         return 2

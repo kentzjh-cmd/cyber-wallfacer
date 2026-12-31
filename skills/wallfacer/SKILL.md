@@ -61,15 +61,23 @@ Treat `_state` as the authoritative workflow cursor—even after context compact
 - **Optional defense planes**: Only `code` is required; pass unused planes (`waf`, `edr`, `host`, `cloud`) in `disabled_layers`.
 - **Pipeline depth**: Default `verify=true` uses zero LLM tokens; add `use_llm=true` (targeted recon) or `audit_code=true` (deep semantic audit) only when needed.
 - **Benign controls & HTTP 200 authz traps**: Always pair live probes with a benign `control` request and verify RBAC/IDOR outcomes with body markers, not HTTP status codes alone.
+- **Cross-role secondary-field & Canary differential discipline**: Inspect full responses (suggestions, facets, counts, exports) across `anonymous` / `low_priv` / `privileged` oracle profiles, check auxiliary parameters for identifier domain conflation, and persist verified findings with `HttpReceipt` quotes.
 - **Manifest & proxy hygiene**: Keep only the active proxy config under `sources/waf/proxy/`; editing an anchored file automatically reverts its review status to `unreviewed`.
 - **No-MCP CLI fallback**: Clients without MCP enabled (such as native `pi` or shell-only agents) can run the full workflow directly via bash using `wallfacer onboard .`, `wallfacer run --workspace <workspace-dir> --verify --close`, and `wallfacer gate --workspace <workspace-dir>`.
 - **Long-task timeout guardrail**: Clients with 60s–150s default MCP tool timeouts (such as `zcode` and `kimi`) should prefer single-step tools (`wallfacer_orient`, `wallfacer_graph_query`, `wallfacer_verify_anchor`, `wallfacer_sandbox_probe(action="submit"/"poll")`) or configure the MCP server `timeout` to `>= 180000` ms before invoking `wallfacer_run_pipeline`.
+
+## Deep-Dive References (Progressive Disclosure)
+
+- Multi-role differential BOLA/IDOR & Canary checks: [references/bola-differential.md](references/bola-differential.md)
+- Custom pluggable skills (`.wallfacer/skills/`), contract gate & triggers: [references/custom-skill-authoring.md](references/custom-skill-authoring.md)
 
 ## Equivalent CLI Quick Reference
 
 ```bash
 wallfacer discover <target-dir> --dry-run --json
 wallfacer skill install --target agy
+wallfacer skill list --workspace <workspace-dir>
+wallfacer skill validate <skill-path>
 wallfacer gaps --workspace <workspace-dir> --json
 wallfacer source check --workspace <workspace-dir>
 wallfacer run --workspace <workspace-dir> --verify --close --save-run --format markdown

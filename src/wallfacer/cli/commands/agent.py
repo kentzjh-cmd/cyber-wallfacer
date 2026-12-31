@@ -12,6 +12,7 @@ from wallfacer.cli.commands.common import _build_store
 from wallfacer.cli.mcp_server import WallfacerMcpServer
 from wallfacer.cli.render import render_onboarding_text
 from wallfacer.cli.sarif import chains_to_sarif
+from wallfacer.playbooks import discover_skills, validate_skill_path
 from wallfacer.service import (
     WorkspacePipelineService,
     analyze_workspace_gaps,
@@ -293,8 +294,70 @@ def _write_skill_file(dest_file: Path, text: str, *, force: bool) -> None:
 
 
 def handle_skill(args: Any) -> int:
-    """Execute ``wallfacer skill show|install`` for blank-client agent onboarding."""
+    """Execute ``wallfacer skill show|install|list|validate`` for agent skills."""
     action = str(getattr(args, "skill_action", "") or "").strip()
+    if action == "list":
+        ws_root = str(getattr(args, "workspace", "") or "").strip() or None
+        skills_dirs = list(getattr(args, "skills_dirs", None) or [])
+        stage_filter = str(getattr(args, "stage", "") or "").strip()
+        max_tier = str(getattr(args, "max_sandbox_tier", "live") or "live").strip()
+        registry = discover_skills(
+            workspace_root=ws_root,
+            skills_dirs=skills_dirs,
+            max_sandbox_tier=max_tier,
+        )
+        skills = [
+            pb for pb in registry.skills if not stage_filter or (pb.stage or pb.role) == stage_filter
+        ]
+        payload: dict[str, Any] = {
+            "skills": [
+                {
+                    "name": pb.contract.name,
+                    "stage": pb.stage or pb.role,
+                    "tier": pb.tier,
+                    "source": pb.source,
+                    "source_path": pb.source_path,
+                    "languages": list(pb.languages),
+                    "triggers": list(pb.triggers),
+                    "verification_ceiling": pb.contract.verification_ceiling,
+                }
+                for pb in skills
+            ],
+            "shadowed": list(registry.shadowed),
+            "rejected": [err.to_dict() for err in registry.rejected],
+        }
+        if bool(getattr(args, "json", False)):
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        else:
+            for item in payload["skills"]:
+                print(
+                    f"[{item['source']}] {item['name']} "
+                    f"(stage={item['stage']}, tier={item['tier']}, langs={','.join(item['languages'])}, "
+                    f"triggers={','.join(item['triggers']) or '*'})"
+                )
+            if payload["shadowed"]:
+                print(f"Shadowed: {len(payload['shadowed'])}")
+            if payload["rejected"]:
+                print(f"Rejected: {len(payload['rejected'])}")
+                for err in payload["rejected"]:
+                    print(f"  - {err['path']}: {'; '.join(err['errors'])}")
+        return 0
+    if action == "validate":
+        target_path = str(getattr(args, "path", "") or "").strip()
+        max_tier = str(getattr(args, "max_sandbox_tier", "live") or "live").strip()
+        results = validate_skill_path(target_path, max_sandbox_tier=max_tier)
+        all_ok = bool(results) and all(bool(r["valid"]) for r in results)
+        if bool(getattr(args, "json", False)):
+            print(json.dumps({"ok": all_ok, "results": results}, indent=2, ensure_ascii=False))
+        else:
+            if not results:
+                print(f"No Markdown skill files found at '{target_path}'.")
+            for res in results:
+                status = "OK" if res["valid"] else "INVALID"
+                print(f"[{status}] {res['name']} ({res['path']})")
+                for err in res["errors"]:
+                    print(f"  - {err}")
+        return 0 if all_ok else 1
     content = _read_packaged_skill("SKILL.md")
     if action == "show":
         sys.stdout.write(content if content.endswith("\n") else content + "\n")
@@ -314,7 +377,7 @@ def handle_skill(args: Any) -> int:
             _write_skill_file(dest_file, text, force=force)
             print(f"Installed Cyber Wallfacer skill to {dest_file}")
         return 0
-    raise ValueError(f"Unknown skill action {action!r}; expected 'show' or 'install'.")
+    raise ValueError(f"Unknown skill action {action!r}; expected 'show', 'install', 'list', or 'validate'.")
 
 
 def handle_doctor(args: Any) -> int:

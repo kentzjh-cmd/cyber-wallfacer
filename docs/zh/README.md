@@ -176,6 +176,23 @@ flowchart LR
 
 完整 MCP 编排实测见 [Antigravity（`agy`）整合与靶场实测报告](AGY_RANGE_E2E_REPORT.md)。
 
+### 可插拔业务 Skill（`.wallfacer/skills/`）
+
+阶段绑定的 Markdown Skill（`recon`、`code_audit`、`stage3_verify`、`closure`）按 **Operator-First** 三级优先级加载（同名高优先级覆盖低优先级）：
+
+1. **工作区级**：`<workspace>/.wallfacer/skills/**/*.md`（最高优先级，用于沉淀团队自有框架与业务 ACL 规则）
+2. **用户 / 插件级**：`--skills-dir`、`WALLFACER_SKILLS_DIR` 或 `~/.wallfacer/skills/**/*.md`
+3. **内置默认级**：随包分发的 `src/wallfacer/playbooks/skills/`
+
+所有外部 Skill 必须通过 `<!-- wallfacer-contract: {...} -->` 机械准入闸门（`non_destructive_only: true`、沙箱权限封顶、10 个规范 MCP 工具白名单、`contextual` 正文 `<= 1,200` 字符及安全覆盖指令拦截）。可用以下命令本地查看与离线校验：
+
+```bash
+wallfacer skill list --workspace /path/to/workspace
+wallfacer skill validate /path/to/workspace/.wallfacer/skills
+```
+
+完整的 Frontmatter 规范、`core`/`contextual` 缓存边界隔离与确定性触发器说明见 [skills/wallfacer/references/custom-skill-authoring.md](../../skills/wallfacer/references/custom-skill-authoring.md)。
+
 ### 自带大模型（BYOK LLM）与 `ModelPool` 容灾切换
 
 可选的 LLM 增强模式（`--use-llm`、`--recon-config`、`--audit-code`）支持任意 **OpenAI 兼容接口**（OpenAI、OpenRouter、DeepSeek、MiniMax、GLM、Anthropic 兼容网关或本地 Ollama/vLLM），内置 `ModelPool` 主备容灾切换：

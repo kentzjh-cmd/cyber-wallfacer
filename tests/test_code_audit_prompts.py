@@ -20,23 +20,28 @@ from wallfacer.deduction.topology_warmup import (
 )
 from wallfacer.graph import SecurityGraph
 from wallfacer.guardrails import CodeAuditSessionState
+from wallfacer.playbooks import select_code_audit_playbooks
 
 
 class TestPromptCacheAndBalancedBatching(unittest.TestCase):
     def test_static_prefix_identical_across_stacks_with_cache_boundary(self) -> None:
+        java_targets = [{"kind": "endpoint", "file": "src/main/java/AppResource.java"}]
+        py_targets = [{"kind": "endpoint", "file": "app/views.py"}]
         java_prompt = compose_code_audit_system_prompt(
-            [{"kind": "endpoint", "file": "src/main/java/AppResource.java"}]
+            java_targets,
+            select_code_audit_playbooks(java_targets),
         )
         py_prompt = compose_code_audit_system_prompt(
-            [{"kind": "endpoint", "file": "app/views.py"}]
+            py_targets,
+            select_code_audit_playbooks(py_targets),
         )
         self.assertTrue(java_prompt.startswith(CODE_AUDIT_STATIC_PREFIX + CODE_AUDIT_CACHE_BOUNDARY))
         self.assertTrue(py_prompt.startswith(CODE_AUDIT_STATIC_PREFIX + CODE_AUDIT_CACHE_BOUNDARY))
         java_head, java_tail = java_prompt.split(CODE_AUDIT_CACHE_BOUNDARY, 1)
         py_head, py_tail = py_prompt.split(CODE_AUDIT_CACHE_BOUNDARY, 1)
         self.assertEqual(java_head, py_head)
-        self.assertIn("[stack:java]", java_tail)
-        self.assertIn("[stack:python]", py_tail)
+        self.assertIn("[stack_java]", java_tail)
+        self.assertIn("[stack_python]", py_tail)
         self.assertIn("[scenario:auth_acl_symmetry]", java_tail)
 
     def test_multimodule_java_targets_balance_evenly_without_batch1_collapse(self) -> None:

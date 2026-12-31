@@ -318,6 +318,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     sandbox_backend=sandbox_backend, completion_reason=completion_reason,
                     aligned_edges_count=aligned_edges_count, choke_points=choke_points,
                     composed_chains=composed_chains, nodes=nodes,
+                    active_skills=list(active_skills_map.values()) or None,
                 )
                 if exploration is not None:
                     service.persist_exploration(ws, exploration, run_id=bundle_run_id, runs_dir=runs_dir)
@@ -335,6 +336,11 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         service = WorkspacePipelineService(manager=manager)
         aligned_edges: list[SecurityEdge] = []
         agent_runs: dict[str, AgentRunResult] = {}
+        active_skills_map: dict[tuple[str, str, str], dict[str, Any]] = {}
+        def _record_skills(items: tuple[dict[str, Any], ...]) -> None:
+            for s in items:
+                key = (str(s.get("name") or ""), str(s.get("stage") or ""), str(s.get("source") or ""))
+                active_skills_map.setdefault(key, dict(s))
         active_sandbox_backend = ""
         created_sandboxes: list[VerificationSandbox] = []
         exploration: ExplorationGraph | None = None
@@ -598,6 +604,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 on_batch_complete=_make_batch_checkpoint_cb("audit"),
             )
             agent_runs.update(audit_report.agent_runs)
+            _record_skills(audit_report.active_skills)
             if not audit_report.batch_errors:
                 _flush_checkpoint(
                     "audit",
@@ -803,6 +810,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 aligned_edges = merge_unique_edges(aligned_edges, audit_edges)
                 added_edges = len(aligned_edges) - before_edges
                 agent_runs.update(audit_report.agent_runs)
+                _record_skills(audit_report.active_skills)
                 if not audit_report.batch_errors:
                     _flush_checkpoint(
                         "audit",
@@ -936,6 +944,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                                 pass
                     chains = list(agent_report.chains)
                     agent_runs.update(agent_report.agent_runs)
+                    _record_skills(agent_report.active_skills)
                     if agent_report.budget_exhausted_reason:
                         agent_completion_reason = agent_report.budget_exhausted_reason
                     elif agent_report.errors:
