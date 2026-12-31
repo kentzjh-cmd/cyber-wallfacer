@@ -167,6 +167,7 @@ _ALLOWED_EAGER_EDGES = frozenset(
         ("cli", "guardrails"),
         ("cli", "models"),
         ("cli", "observability"),
+        ("cli", "playbooks"),  # wallfacer skill list|validate inspects pluggable skills and contracts.
         ("cli", "sandbox"),
         ("cli", "service"),
         ("cli", "workspace"),

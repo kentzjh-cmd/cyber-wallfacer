@@ -176,6 +176,23 @@ Cyber Wallfacer exposes **10 orthogonal tools** over stdio JSON-RPC 2.0 (`wallfa
 
 See [Antigravity (`agy`) & Range E2E Report](docs/AGY_RANGE_E2E_REPORT.md) for live MCP orchestration telemetry and workflow details.
 
+### Pluggable Skills (`.wallfacer/skills/`)
+
+Stage-bound Markdown skills (`recon`, `code_audit`, `stage3_verify`, `closure`) are loaded in **Operator-First** priority order:
+
+1. **Workspace tier**: `<workspace>/.wallfacer/skills/**/*.md` (highest priority; team/framework-specific invariants)
+2. **User / plugin tier**: `--skills-dir`, `WALLFACER_SKILLS_DIR`, or `~/.wallfacer/skills/**/*.md`
+3. **Built-in tier**: packaged defaults under `src/wallfacer/playbooks/skills/`
+
+Every skill must pass a mechanical `<!-- wallfacer-contract: {...} -->` admission gate (`non_destructive_only: true`, sandbox ceiling, canonical 10-tool allowlist, `<= 1,200` chars for `contextual` skills, and safety-override screening). Inspect or validate locally with:
+
+```bash
+wallfacer skill list --workspace /path/to/workspace
+wallfacer skill validate /path/to/workspace/.wallfacer/skills
+```
+
+See [skills/wallfacer/references/custom-skill-authoring.md](skills/wallfacer/references/custom-skill-authoring.md) for frontmatter fields, cache-boundary placement (`core` vs. `contextual`), and deterministic trigger tags.
+
 ### Bring Your Own LLM (BYOK) & `ModelPool` Failover
 
 Optional LLM-assisted modes (`--use-llm`, `--recon-config`, `--audit-code`) accept any **OpenAI-compatible endpoint** (OpenAI, OpenRouter, DeepSeek, MiniMax, GLM, Anthropic-compatible gateways, or local Ollama/vLLM) with `ModelPool` failover:

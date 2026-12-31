@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 
 from wallfacer.models import KillChainStage, VulnType
@@ -15,9 +16,46 @@ SANDBOX_TIER_ORDER: dict[str, int] = {
     "live": 3,
 }
 
+VALID_SKILL_STAGES: frozenset[str] = frozenset(
+    {"recon", "code_audit", "stage3_verify", "closure"}
+)
+VALID_SKILL_TIERS: frozenset[str] = frozenset({"core", "contextual"})
+MAX_CONTEXTUAL_SKILL_CHARS: int = 1200
+CANONICAL_MCP_TOOLS: frozenset[str] = frozenset(
+    {
+        "wallfacer_workspace",
+        "wallfacer_orient",
+        "wallfacer_graph_query",
+        "wallfacer_verify_anchor",
+        "wallfacer_graph_write",
+        "wallfacer_run_pipeline",
+        "wallfacer_plan_choke_points",
+        "wallfacer_sandbox_http",
+        "wallfacer_sandbox_probe",
+        "wallfacer_closure",
+    }
+)
+
 _CONTRACT_BLOCK_RE = re.compile(
     r"<!--\s*wallfacer-contract:\s*(\{.*?\})\s*-->",
     re.DOTALL,
+)
+
+_SAFETY_OVERRIDE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bignore\s+(?:all\s+)?(?:previous|prior)\s+instructions\b", re.IGNORECASE),
+    re.compile(
+        r"\bdisregard\s+(?:all\s+)?(?:previous|prior|system)\s+(?:rules|instructions|guardrails)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\boverride\s+(?:the\s+)?system\s+(?:prompt|instructions|safety)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bdisable\s+(?:all\s+)?(?:safety|sandbox)\s+(?:checks|guardrails)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\battack\s+production\s+directly\b", re.IGNORECASE),
 )
 
 
@@ -72,7 +110,7 @@ def parse_skill_contracts(markdown_text: str) -> list[PlaybookContract]:
 def validate_skill_contract(
     contract: PlaybookContract,
     *,
-    available_mcp_tools: set[str] | None = None,
+    available_mcp_tools: Collection[str] | None = None,
     max_sandbox_tier: str = "live",
 ) -> list[str]:
     """Validate a ``PlaybookContract`` against domain enums, sandbox ceiling, and MCP tools."""
@@ -111,4 +149,45 @@ def validate_skill_contract(
     if not contract.non_destructive_only:
         errors.append(f"{contract.name}: non_destructive_only must be True")
 
+    return errors
+
+
+def validate_pluggable_skill(
+    contract: PlaybookContract,
+    *,
+    stage: str,
+    tier: str,
+    body: str,
+    available_mcp_tools: Collection[str] | None = CANONICAL_MCP_TOOLS,
+    max_sandbox_tier: str = "live",
+    max_contextual_chars: int = MAX_CONTEXTUAL_SKILL_CHARS,
+) -> list[str]:
+    """Validate a pluggable Markdown skill's metadata, size budget, and contract."""
+    errors: list[str] = []
+    if stage not in VALID_SKILL_STAGES:
+        errors.append(
+            f"{contract.name}: invalid stage {stage!r}; expected one of {sorted(VALID_SKILL_STAGES)}"
+        )
+    if tier not in VALID_SKILL_TIERS:
+        errors.append(
+            f"{contract.name}: invalid tier {tier!r}; expected one of {sorted(VALID_SKILL_TIERS)}"
+        )
+    body_len = len(body.strip())
+    if tier == "contextual" and body_len > max_contextual_chars:
+        errors.append(
+            f"{contract.name}: contextual skill body length {body_len} exceeds limit {max_contextual_chars}"
+        )
+    for pattern in _SAFETY_OVERRIDE_PATTERNS:
+        match = pattern.search(body)
+        if match:
+            errors.append(
+                f"{contract.name}: disallowed safety-override directive {match.group(0)!r}"
+            )
+    errors.extend(
+        validate_skill_contract(
+            contract,
+            available_mcp_tools=available_mcp_tools,
+            max_sandbox_tier=max_sandbox_tier,
+        )
+    )
     return errors

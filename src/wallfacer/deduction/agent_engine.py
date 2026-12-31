@@ -39,8 +39,11 @@ from wallfacer.models import (
     AttackChain,
     ChainStatus,
     CollaborationBudget,
+    ControlLayer,
+    KillChainStage,
     VerificationTaskStatus,
 )
+from wallfacer.playbooks import render_playbook_guidance, select_stage_skills
 from wallfacer.sandbox import AsyncProbeDispatcher, VerificationSandbox
 from wallfacer.sandbox.canary_verifier import (
     CanaryRouteTarget,
@@ -98,6 +101,7 @@ class AgentDeductionReport:
     errors: tuple[str, ...] = ()
     budget_exhausted_reason: str | None = None
     termination_reason: TerminationReason = TerminationReason.COMPLETED
+    active_skills: tuple[dict[str, Any], ...] = ()
 
 
 class WallbreakerAgentEngine:
@@ -286,9 +290,35 @@ class WallbreakerAgentEngine:
                 has_http_session=self.http_session is not None,
                 canary_findings=canary_findings_summary,
             )
+            stage3_triggers: set[str] = set()
+            if len(available_profiles) >= 2 or self.http_session is not None:
+                stage3_triggers.add("multi_role_auth")
+            if any(
+                g.stage == KillChainStage.WAF_BYPASS
+                for c in uncertain
+                for g in c.gates
+            ) or any(
+                n.layer == ControlLayer.WAF
+                for n in store.list_nodes(project_id=project_id)
+            ):
+                stage3_triggers.add("has_waf")
+            stage3_skills, stage3_skill_records = select_stage_skills(
+                "stage3_verify",
+                triggers=stage3_triggers,
+                workspace_root=self.workspace_root,
+            )
+            core_skills = [pb for pb in stage3_skills if pb.tier == "core"]
+            ctx_skills = [pb for pb in stage3_skills if pb.tier != "core"]
+            stage3_system_prompt = _WALLBREAKER_STAGE3_SYSTEM_PROMPT
+            core_block = render_playbook_guidance(core_skills)
+            if core_block:
+                stage3_system_prompt += core_block
+            ctx_block = render_playbook_guidance(ctx_skills).strip()
+            if ctx_block:
+                stage3_system_prompt += "\n\n---\n" + ctx_block
             try:
                 run_result = harness.run(
-                    system_prompt=_WALLBREAKER_STAGE3_SYSTEM_PROMPT,
+                    stage3_system_prompt,
                     user_prompt=user_prompt,
                     raise_on_budget=False,
                     on_step=on_progress,
@@ -341,6 +371,7 @@ class WallbreakerAgentEngine:
             errors=tuple(errors),
             budget_exhausted_reason=budget_reason,
             termination_reason=termination,
+            active_skills=tuple(rec.to_dict() for rec in stage3_skill_records),
         )
 
     def _run_and_persist_canary_checks(

@@ -111,9 +111,10 @@ class AgentPlaybookAndContextHygieneTests(unittest.TestCase):
             ]
         )
         self.assertEqual(langs, frozenset({"go", "java", "python", "typescript"}))
-        # Pruned after ablation: code_audit playbooks default to empty (zero prompt overhead).
+        go_playbooks = select_code_audit_playbooks([{"file": "memos/api/v1/memo.go"}])
+        self.assertEqual([pb.contract.name for pb in go_playbooks], ["stack_go"])
         self.assertEqual(
-            select_code_audit_playbooks([{"file": "memos/api/v1/memo.go"}]),
+            select_code_audit_playbooks([{"file": "memos/api/v1/memo.go"}], use_playbooks=False),
             (),
         )
 

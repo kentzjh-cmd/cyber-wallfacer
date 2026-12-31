@@ -490,6 +490,43 @@ def build_parser() -> argparse.ArgumentParser:
     )
     skill_inst.add_argument("--dir", default="", help="Custom destination directory for SKILL.md (overrides --target)")
     skill_inst.add_argument("--force", action="store_true", help="Overwrite an existing SKILL.md if present")
+    skill_list = skill_sub.add_parser(
+        "list",
+        help="List effective pluggable skills across workspace, user, and built-in tiers",
+    )
+    skill_list.add_argument("--workspace", default="", help="Workspace root for project-level .wallfacer/skills/")
+    skill_list.add_argument(
+        "--skills-dir",
+        action="append",
+        default=[],
+        dest="skills_dirs",
+        help="Additional skill directory (repeatable)",
+    )
+    skill_list.add_argument(
+        "--stage",
+        choices=("", "recon", "code_audit", "stage3_verify", "closure"),
+        default="",
+        help="Optional stage filter",
+    )
+    skill_list.add_argument(
+        "--max-sandbox-tier",
+        default="live",
+        choices=("static", "local_rule", "twin", "live"),
+        help="Maximum allowed sandbox verification tier",
+    )
+    skill_list.add_argument("--json", action="store_true", help="Emit JSON output")
+    skill_val = skill_sub.add_parser(
+        "validate",
+        help="Offline-validate a pluggable Markdown skill file or directory",
+    )
+    skill_val.add_argument("path", help="Path to a skill .md file or directory")
+    skill_val.add_argument(
+        "--max-sandbox-tier",
+        default="live",
+        choices=("static", "local_rule", "twin", "live"),
+        help="Maximum allowed sandbox verification tier",
+    )
+    skill_val.add_argument("--json", action="store_true", help="Emit JSON output")
 
     # auth-matrix
     am_p = sub.add_parser(

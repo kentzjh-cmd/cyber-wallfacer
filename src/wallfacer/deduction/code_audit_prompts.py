@@ -1,7 +1,7 @@
 """Cache-friendly prompt assembly and micro Check Cards for ``CodeAuditAgent``.
 
 Structures the system prompt as:
-    fixed methodology prefix -> cache boundary -> stack/scenario micro Check Cards -> playbooks
+    fixed methodology prefix + core skills -> cache boundary -> scenario Check Cards -> contextual skills
 and orders user-prompt JSON keys with workspace-invariant fields first and
 dynamic per-batch scope (plus optional topology hint / review queue) last,
 maximizing KV prefix-cache hit rates across parallel batches and projects.
@@ -13,7 +13,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from wallfacer.playbooks import AgentPlaybook, detect_target_languages, render_playbook_guidance
+from wallfacer.playbooks import AgentPlaybook, render_playbook_guidance
 
 CODE_AUDIT_CACHE_BOUNDARY = "\n\n---\n"
 
@@ -46,34 +46,6 @@ CODE_AUDIT_STATIC_PREFIX = (
     "confirmed findings via record_* instead of batching all writes at the end."
 )
 
-_STACK_CHECK_CARDS: dict[str, tuple[str, ...]] = {
-    "java": (
-        "Trace shared base resource classes, servlet/security filters, and interceptors called across controllers.",
-        "Check JAX-RS/Spring parameter bindings for unvalidated identifiers passed directly into DAO/ACL lookup helpers.",
-        "Verify native/JPQL/HQL queries, JNDI/URL fetchers, and ProcessBuilder/deserialization sinks against actual inputs.",
-    ),
-    "python": (
-        "Check view decorators, middleware, and dependency overrides for unprotected routes or early-return auth skips.",
-        "Inspect ORM filters for missing caller-ownership predicates, plus raw SQL, template rendering, and subprocess calls.",
-        "Verify pickle/yaml/eval loaders, file path joins, and outbound HTTP helpers against user-controlled parameters.",
-    ),
-    "javascript": (
-        "Audit router-level vs handler-level middleware ordering so alternate paths cannot bypass auth guards.",
-        "Check object/query spreading for mass assignment, dynamic property lookup, and missing ownership filters.",
-        "Verify path resolution, child_process/vm execution, and template/HTML sinks against request inputs.",
-    ),
-    "typescript": (
-        "Audit router/controller guards, decorators, and middleware chains for unprotected sibling handlers.",
-        "Check DTO/body spreading for mass assignment and verify service/repository queries scope by caller identity.",
-        "Verify file-path handling, shell/eval calls, and outbound fetch targets for SSRF or traversal.",
-    ),
-    "go": (
-        "Compare router group middleware attachment across handlers for routes registered outside auth groups.",
-        "Inspect SQL query builders, filepath.Join usage, exec.Command args, and http.Client calls with user inputs.",
-        "Verify context-derived caller identity is enforced in repository queries rather than trusting request params.",
-    ),
-}
-
 _SCENARIO_CHECK_CARDS: dict[str, tuple[str, ...]] = {
     "auth_acl_symmetry": (
         "Trace shared base classes, filters, and principal/ACL target-list builders to confirm every branch verifies caller scope.",
@@ -91,19 +63,37 @@ _SCENARIO_CHECK_CARDS: dict[str, tuple[str, ...]] = {
 }
 
 
+def derive_code_audit_triggers(
+    batch_targets: Sequence[Mapping[str, Any]],
+    *,
+    topology_warmup: Any = None,
+    has_multi_role_auth: bool = False,
+    has_waf: bool = False,
+    has_compose: bool = False,
+) -> frozenset[str]:
+    """Derive deterministic zero-token skill trigger tags from warmup and batch context."""
+    triggers: set[str] = set()
+    if has_multi_role_auth:
+        triggers.add("multi_role_auth")
+    if has_waf:
+        triggers.add("has_waf")
+    if has_compose:
+        triggers.add("has_compose")
+    if topology_warmup is not None:
+        if getattr(topology_warmup, "high_fan_in_helpers", ()):
+            triggers.add("high_fanin_base_class")
+        if any(getattr(r, "is_search_or_list", False) for r in getattr(topology_warmup, "route_params", ())):
+            triggers.add("has_search_routes")
+    if any(str(t.get("kind") or "") == "config_handoff" for t in batch_targets):
+        triggers.add("config_handoff")
+    return frozenset(triggers)
+
+
 def select_code_audit_check_cards(
     batch_targets: Sequence[Mapping[str, Any]],
 ) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    """Select compact stack and scenario micro Check Cards for one audit batch."""
+    """Select compact scenario micro Check Cards for one audit batch."""
     cards: list[tuple[str, tuple[str, ...]]] = []
-    seen: set[str] = set()
-
-    for lang in sorted(detect_target_languages(batch_targets)):
-        bullets = _STACK_CHECK_CARDS.get(lang)
-        if bullets and lang not in seen:
-            seen.add(lang)
-            cards.append((f"stack:{lang}", bullets))
-
     kinds = {str(item.get("kind") or "") for item in batch_targets}
     if kinds & {"endpoint", "high_risk_dir", "changed_file", "sink"}:
         cards.append(("scenario:auth_acl_symmetry", _SCENARIO_CHECK_CARDS["auth_acl_symmetry"]))
@@ -131,17 +121,25 @@ def compose_code_audit_system_prompt(
     batch_targets: Sequence[Mapping[str, Any]],
     playbooks: Sequence[AgentPlaybook] = (),
 ) -> str:
-    """Compose ``static_prefix -> cache_boundary -> check_cards -> playbooks``."""
+    """Compose ``static_prefix + core_skills -> cache_boundary -> scenario_cards -> contextual_skills``."""
+    core_playbooks = [pb for pb in playbooks if pb.tier == "core"]
+    contextual_playbooks = [pb for pb in playbooks if pb.tier != "core"]
+
+    head = CODE_AUDIT_STATIC_PREFIX
+    rendered_core = render_playbook_guidance(core_playbooks)
+    if rendered_core:
+        head += rendered_core
+
     tail_parts: list[str] = []
     rendered_cards = render_code_audit_check_cards(select_code_audit_check_cards(batch_targets))
     if rendered_cards:
         tail_parts.append(rendered_cards)
-    rendered_playbooks = render_playbook_guidance(playbooks).strip()
-    if rendered_playbooks:
-        tail_parts.append(rendered_playbooks)
+    rendered_ctx = render_playbook_guidance(contextual_playbooks).strip()
+    if rendered_ctx:
+        tail_parts.append(rendered_ctx)
     if not tail_parts:
-        return CODE_AUDIT_STATIC_PREFIX
-    return CODE_AUDIT_STATIC_PREFIX + CODE_AUDIT_CACHE_BOUNDARY + "\n\n".join(tail_parts)
+        return head
+    return head + CODE_AUDIT_CACHE_BOUNDARY + "\n\n".join(tail_parts)
 
 
 def build_code_audit_user_prompt(
@@ -235,6 +233,7 @@ __all__ = [
     "CODE_AUDIT_STATIC_PREFIX",
     "build_code_audit_user_prompt",
     "compose_code_audit_system_prompt",
+    "derive_code_audit_triggers",
     "render_code_audit_check_cards",
     "select_code_audit_check_cards",
 ]

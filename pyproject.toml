@@ -47,7 +47,7 @@ where = ["src"]
 # Ship PEP 561 type marker plus packaged skills (SKILL.md, COLLECT_SKILL.md) and playbooks.
 # Enumerate config extensions explicitly so runtime-generated certs/keys are never packaged.
 "wallfacer" = ["py.typed"]
-"wallfacer.playbooks" = ["*.json", "*.yaml", "*.md"]
+"wallfacer.playbooks" = ["*.json", "*.yaml", "*.md", "skills/*/*.md"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
