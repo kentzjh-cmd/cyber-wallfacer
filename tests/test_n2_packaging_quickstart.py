@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import re
 import tempfile
@@ -27,6 +28,11 @@ import wallfacer.cli
 from wallfacer.cli import CLI_COMMANDS
 from wallfacer.cli.app import build_parser
 from wallfacer.cli.commands.agent import handle_skill
+from wallfacer.cli.mcp.protocol import (
+    MCP_PROTOCOL_VERSION,
+    MCP_SUPPORTED_PROTOCOL_VERSIONS,
+    handle_mcp_message,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _PYPROJECT = _REPO_ROOT / "pyproject.toml"
@@ -151,6 +157,11 @@ class PackagingContractTests(unittest.TestCase):
             "claude": lambda home, cwd: home / ".claude" / "skills",
             "cursor": lambda home, cwd: cwd / ".cursor" / "skills",
             "codex": lambda home, cwd: home / ".codex" / "skills",
+            "mcode": lambda home, cwd: home / ".minimax" / "skills",
+            "zcode": lambda home, cwd: home / ".zcode" / "skills",
+            "pi": lambda home, cwd: home / ".pi" / "agent" / "skills",
+            "opencode": lambda home, cwd: home / ".config" / "opencode" / "skills",
+            "kimi": lambda home, cwd: home / ".kimi" / "skills",
         }
         with tempfile.TemporaryDirectory() as tmp:
             fake_home = Path(tmp) / "home"
@@ -171,6 +182,55 @@ class PackagingContractTests(unittest.TestCase):
                         self.assertTrue((root / "wallfacer-collect" / "SKILL.md").is_file())
             finally:
                 os.chdir(prev_cwd)
+
+    def test_mcp_protocol_version_negotiation_and_empty_capabilities(self) -> None:
+        dummy_server = SimpleNamespace()
+        for requested in MCP_SUPPORTED_PROTOCOL_VERSIONS:
+            resp = handle_mcp_message(
+                dummy_server,
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": requested}},
+                tool_definitions=(),
+            )
+            assert resp is not None
+            self.assertEqual(resp["result"]["protocolVersion"], requested)
+
+        for params in ({"protocolVersion": "2099-01-01"}, {}):
+            resp = handle_mcp_message(
+                dummy_server,
+                {"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": params},
+                tool_definitions=(),
+            )
+            assert resp is not None
+            self.assertEqual(resp["result"]["protocolVersion"], MCP_PROTOCOL_VERSION)
+
+        res_resp = handle_mcp_message(
+            dummy_server,
+            {"jsonrpc": "2.0", "id": 3, "method": "resources/list", "params": {}},
+            tool_definitions=(),
+        )
+        assert res_resp is not None
+        self.assertEqual(res_resp["result"], {"resources": []})
+
+        prompts_resp = handle_mcp_message(
+            dummy_server,
+            {"jsonrpc": "2.0", "id": 4, "method": "prompts/list", "params": {}},
+            tool_definitions=(),
+        )
+        assert prompts_resp is not None
+        self.assertEqual(prompts_resp["result"], {"prompts": []})
+
+    def test_plugin_and_registry_manifests_match_pyproject_version(self) -> None:
+        expected_version = _pyproject()["project"]["version"]
+        plugin = json.loads((_REPO_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        mcp_cfg = json.loads((_REPO_ROOT / ".mcp.json").read_text(encoding="utf-8"))
+        server = json.loads((_REPO_ROOT / "server.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(plugin["version"], expected_version)
+        self.assertEqual(server["version"], expected_version)
+        self.assertEqual(server["packages"][0]["version"], expected_version)
+        for skill_rel in plugin["skills"]:
+            self.assertTrue((_REPO_ROOT / skill_rel / "SKILL.md").is_file(), skill_rel)
+        self.assertIn("wallfacer", mcp_cfg["mcpServers"])
 
     def test_playbook_payloads_are_declared(self) -> None:
         playbooks = _REPO_ROOT / "src" / "wallfacer" / "playbooks"

@@ -41,7 +41,7 @@ uvx --from cyber-wallfacer wallfacer onboard .
 | **Cursor** | 写入下方 `.cursor/mcp.json` 并运行 `wallfacer skill install --target cursor` |
 
 <details>
-<summary>Cursor <code>.cursor/mcp.json</code> 与源码运行配置</summary>
+<summary>Cursor <code>.cursor/mcp.json</code>、更多 Coding Agent（mcode/zcode/pi/opencode/kimi）与源码运行配置</summary>
 
 ```json
 {
@@ -52,6 +52,17 @@ uvx --from cyber-wallfacer wallfacer onboard .
     }
   }
 }
+```
+
+为更多 Coding Agent 安装随包 Skill（或使用 `--target agents` 写入 OpenCode、Pi、ZCode、Kimi Code 共同识别的项目级 `./.agents/skills/`）：
+
+```bash
+wallfacer skill install --target mcode     # MiniMax Code CLI / Desktop (~/.minimax/skills/)
+wallfacer skill install --target zcode     # 智谱 ZCode CLI / Desktop (~/.zcode/skills/)
+wallfacer skill install --target pi        # Pi Coding Agent (~/.pi/agent/skills/)
+wallfacer skill install --target opencode  # OpenCode (~/.config/opencode/skills/)
+wallfacer skill install --target kimi      # Kimi Code CLI (~/.kimi/skills/)
+wallfacer skill install --target agents    # 项目级 ./.agents/skills/（OpenCode、Pi、ZCode、Kimi Code 通用）
 ```
 
 直接从源码目录运行（无需 `pip install`）：

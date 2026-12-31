@@ -272,6 +272,11 @@ def _skill_target_root(target: str) -> Path:
         "claude": Path.home() / ".claude" / "skills",
         "cursor": Path.cwd() / ".cursor" / "skills",
         "codex": Path.home() / ".codex" / "skills",
+        "mcode": Path.home() / ".minimax" / "skills",
+        "zcode": Path.home() / ".zcode" / "skills",
+        "pi": Path.home() / ".pi" / "agent" / "skills",
+        "opencode": Path.home() / ".config" / "opencode" / "skills",
+        "kimi": Path.home() / ".kimi" / "skills",
     }
     if target not in mapping:
         raise ValueError(f"Unsupported skill target {target!r}; expected one of {', '.join(mapping)}.")
